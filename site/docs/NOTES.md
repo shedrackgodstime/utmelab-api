@@ -1,7 +1,7 @@
 # UTME Lab — Site Architecture Notes
 
 > Living planning doc. Anchored at the build root so we don't drift.
-> Build root: `utmelab-api/site/ref/site/`  (the OLD `utmelab-api/site/` is abandoned).
+> Build root: `utmelab-api/site/ref/site/`  (the EARLIER `utmelab-api/site/` is abandoned).
 > Last updated: planning phase (no code written yet).
 
 ---

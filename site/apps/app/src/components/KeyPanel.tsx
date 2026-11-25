@@ -31,7 +31,7 @@ export default function KeyPanel() {
     <Card>
       <CardHeader>
         <CardTitle>Live API key</CardTitle>
-        <CardDescription>Rotate instantly if it leaks. The old key stops working immediately.</CardDescription>
+        <CardDescription>Rotate instantly if it leaks. The previous key stops working immediately.</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-2">

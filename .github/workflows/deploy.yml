@@ -7,7 +7,7 @@
 # Every deployment version must match Cargo.toml exactly.
 #
 # A failed release is automatically rolled back by the host gate. Nothing is
-# pruned on failure. Old releases are pruned only after a successful activation
+# pruned on failure. Earlier releases are pruned only after a successful activation
 # so the 25 GB VPS stays clean.
 #
 # One-time VPS prep is in docs/deployment/README.md. GitHub secrets needed —
@@ -219,7 +219,7 @@ jobs:
 
       # The service is a utmelab@<name> instance, not a per-app unit: a bare
       # `systemctl is-active utmelab-api` answers "inactive" (or "activating",
-      # back when legacy units were still loaded) for a perfectly healthy app.
+      # back when previous units were still loaded) for a perfectly healthy app.
       # This step is diagnostics only; the edge smoke below is what actually
       # asserts the replica is serving.
       - name: Show health

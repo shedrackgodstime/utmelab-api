@@ -267,53 +267,6 @@ pub async fn syllabus_lesson_refs(
     .await
 }
 
-async fn has_table(s: &DbState, name: &str) -> Result<bool, AppError> {
-    let name = name.to_string();
-    with_conn(s, |conn| {
-        let name = name.clone();
-        async move {
-            let mut rows = conn
-                .query(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-                    [name.as_str()],
-                )
-                .await
-                .map_err(upstream)?;
-            Ok(rows.next().await.map_err(upstream)?.is_some())
-        }
-    })
-    .await
-}
-
-/// Place links at their authored position. Existing refs keep their relative
-/// order, and links already present keep their stored position.
-fn insert_link_refs<'a>(
-    mut refs: Vec<ContentReference>,
-    links: impl Iterator<Item = &'a TopicLessonLink>,
-    titles: &HashMap<String, String>,
-) -> Vec<ContentReference> {
-    let mut links: Vec<_> = links.collect();
-    links.sort_by_key(|link| link.order_index);
-    let mut seen: HashSet<String> = refs.iter().map(|reference| reference.id.clone()).collect();
-    for link in links {
-        if !seen.insert(link.lesson_id.clone()) {
-            continue;
-        }
-        let at = (link.order_index as usize)
-            .saturating_sub(1)
-            .min(refs.len());
-        refs.insert(
-            at,
-            ContentReference {
-                id: link.lesson_id.clone(),
-                title: titles.get(&link.lesson_id).cloned().unwrap_or_default(),
-                order: 0,
-            },
-        );
-    }
-    numbered_refs(refs)
-}
-
 /// A subtopic row is keyed by topic slug only. If two exams own one topic slug,
 /// the shared row cannot carry exam-specific refs, so readers and writers fail
 /// closed instead of serving one exam's refs to another.
@@ -349,208 +302,6 @@ async fn assert_topic_owner_unambiguous(s: &DbState, slug: &str) -> Result<(), A
         .any(|candidate| candidate == &slug)
     {
         return Err(ambiguous_topic_error(&slug));
-    }
-    Ok(())
-}
-
-/// Rewrite stored refs with array positions in the `order` field. This repairs
-/// refs copied before the canonical ordering field was written.
-pub(crate) async fn normalize_lesson_ref_orders_local(s: &DbState) -> Result<(), AppError> {
-    for (table, where_sql) in [
-        ("topics", "exam IS NOT NULL"),
-        ("subtopics", "topic IS NOT NULL"),
-    ] {
-        if !has_table(s, table).await? {
-            continue;
-        }
-        let rows: Vec<(i64, String)> = with_conn(s, |conn| {
-            let sql =
-                format!("SELECT rowid, COALESCE(lesson_refs,'[]') FROM {table} WHERE {where_sql}");
-            async move {
-                let mut rows = conn.query(&sql, ()).await.map_err(upstream)?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next().await.map_err(upstream)? {
-                    out.push((row.get(0).map_err(upstream)?, row.get(1).map_err(upstream)?));
-                }
-                Ok(out)
-            }
-        })
-        .await?;
-        for (rowid, raw) in rows {
-            let refs = numbered_refs(parse_refs(&raw, "lesson_refs")?);
-            let json =
-                serde_json::to_string(&refs).map_err(|e| AppError::Internal(e.to_string()))?;
-            if json != raw {
-                let sql = format!("UPDATE {table} SET lesson_refs=?1 WHERE rowid=?2");
-                super::write::execute_write_local(
-                    s,
-                    &sql,
-                    vec![turso::Value::Text(json), turso::Value::Integer(rowid)],
-                )
-                .await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Fold the retired relationship table into the JSON refs before it is
-/// dropped. Existing JSON wins when both sources name the same lesson. Shared
-/// subtopic rows with more than one syllabus owner are left untouched.
-pub(crate) async fn backfill_lesson_refs_local(s: &DbState) -> Result<(), AppError> {
-    let titles = published_lesson_titles(s).await?;
-    let has_topics = has_table(s, "topics").await?;
-    let has_subtopics = has_table(s, "subtopics").await?;
-    let has_links = has_table(s, "topic_lessons").await?;
-    if !has_topics && !has_subtopics {
-        return Ok(());
-    }
-    let ambiguous = if has_topics && has_subtopics {
-        ambiguous_topic_slugs(s).await?
-    } else {
-        Vec::new()
-    };
-
-    let links: Vec<TopicLessonLink> = if has_links {
-        with_conn(s, |conn| async move {
-            let mut rows = conn
-                .query(
-                    "SELECT exam, subject, topic_slug, COALESCE(subtopic_slug,''), lesson_id, order_index FROM topic_lessons ORDER BY exam, subject, topic_slug, subtopic_slug, order_index, lesson_id",
-                    (),
-                )
-                .await
-                .map_err(upstream)?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await.map_err(upstream)? {
-                let subtopic: String = row.get(3).map_err(upstream)?;
-                out.push(TopicLessonLink {
-                    exam: row.get(0).map_err(upstream)?,
-                    subject: row.get(1).map_err(upstream)?,
-                    topic_slug: row.get(2).map_err(upstream)?,
-                    subtopic_slug: if subtopic.is_empty() {
-                        None
-                    } else {
-                        Some(subtopic)
-                    },
-                    lesson_id: row.get(4).map_err(upstream)?,
-                    order_index: row.get(5).map_err(upstream)?,
-                });
-            }
-            Ok(out)
-        })
-        .await?
-    } else {
-        Vec::new()
-    };
-
-    let mut statements: Vec<(&str, Vec<turso::Value>)> = Vec::new();
-    if has_topics {
-        let topics: Vec<(String, String, String, String)> = with_conn(s, |conn| async move {
-            let mut rows = conn
-                .query(
-                    "SELECT slug, exam, subject, COALESCE(lesson_refs,'[]') FROM topics",
-                    (),
-                )
-                .await
-                .map_err(upstream)?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await.map_err(upstream)? {
-                out.push((
-                    row.get(0).map_err(upstream)?,
-                    row.get(1).map_err(upstream)?,
-                    row.get(2).map_err(upstream)?,
-                    row.get(3).map_err(upstream)?,
-                ));
-            }
-            Ok(out)
-        })
-        .await?;
-        for (slug, exam, subject, raw) in topics {
-            let refs = parse_refs(&raw, "topics.lesson_refs")?;
-            let refs = insert_link_refs(
-                refs,
-                links.iter().filter(|link| {
-                    link.exam == exam
-                        && link.subject == subject
-                        && link.topic_slug == slug
-                        && link.subtopic_slug.as_deref().unwrap_or_default().is_empty()
-                }),
-                &titles,
-            );
-            let json =
-                serde_json::to_string(&refs).map_err(|e| AppError::Internal(e.to_string()))?;
-            if json == raw {
-                continue;
-            }
-            statements.push((
-                "UPDATE topics SET lesson_refs=?1 WHERE exam=?2 AND subject=?3 AND slug=?4",
-                vec![
-                    turso::Value::Text(json),
-                    turso::Value::Text(exam),
-                    turso::Value::Text(subject),
-                    turso::Value::Text(slug),
-                ],
-            ));
-        }
-    }
-
-    if has_subtopics && has_topics {
-        let subtopics: Vec<(String, String, String, String, String)> =
-            with_conn(s, |conn| async move {
-                let mut rows = conn
-                    .query(
-                        "SELECT st.slug, t.slug, t.exam, t.subject, COALESCE(st.lesson_refs,'[]') FROM subtopics st JOIN topics t ON t.slug=st.topic",
-                        (),
-                    )
-                    .await
-                    .map_err(upstream)?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next().await.map_err(upstream)? {
-                    out.push((
-                        row.get(0).map_err(upstream)?,
-                        row.get(1).map_err(upstream)?,
-                        row.get(2).map_err(upstream)?,
-                        row.get(3).map_err(upstream)?,
-                        row.get(4).map_err(upstream)?,
-                    ));
-                }
-                Ok(out)
-            })
-            .await?;
-        for (slug, topic, exam, subject, raw) in subtopics {
-            if ambiguous.iter().any(|candidate| candidate == &topic) {
-                continue;
-            }
-            let refs = parse_refs(&raw, "subtopics.lesson_refs")?;
-            let refs = insert_link_refs(
-                refs,
-                links.iter().filter(|link| {
-                    link.exam == exam
-                        && link.subject == subject
-                        && link.topic_slug == topic
-                        && link.subtopic_slug.as_deref() == Some(slug.as_str())
-                }),
-                &titles,
-            );
-            let json =
-                serde_json::to_string(&refs).map_err(|e| AppError::Internal(e.to_string()))?;
-            if json == raw {
-                continue;
-            }
-            statements.push((
-                "UPDATE subtopics SET lesson_refs=?1 WHERE topic=?2 AND slug=?3 AND EXISTS (SELECT 1 FROM topics t WHERE t.slug=subtopics.topic AND t.exam=?4 AND t.subject=?5)",
-                vec![
-                    turso::Value::Text(json),
-                    turso::Value::Text(topic),
-                    turso::Value::Text(slug),
-                    turso::Value::Text(exam),
-                    turso::Value::Text(subject),
-                ],
-            ));
-        }
-    }
-    for (sql, params) in statements {
-        super::write::execute_write_local(s, sql, params).await?;
     }
     Ok(())
 }
@@ -1167,7 +918,7 @@ mod tests {
 
         let refs = visible_lesson_refs(
             &s,
-            r#"[{"id":"lesson:draft","title":"Draft","order":1},{"id":"lesson:live","title":"Old title","order":9}]"#,
+            r#"[{"id":"lesson:draft","title":"Draft","order":1},{"id":"lesson:live","title":"Earlier title","order":9}]"#,
             "test.lesson_refs",
         )
         .await
@@ -1218,23 +969,23 @@ mod tests {
         .expect("subtopic");
         conn.execute(
             "UPDATE topics SET lesson_refs=?1 WHERE exam='JAMB'",
-            [r#"[{"id":"lesson:a","title":"Old A","order":1},{"id":"lesson:b","title":"B","order":2}]"#],
+            [r#"[{"id":"lesson:a","title":"Earlier A","order":1},{"id":"lesson:b","title":"B","order":2}]"#],
         )
         .await
         .expect("jamb refs");
         conn.execute(
             "UPDATE topics SET lesson_refs=?1 WHERE exam='WAEC'",
-            [r#"[{"id":"lesson:a","title":"Old A","order":1}]"#],
+            [r#"[{"id":"lesson:a","title":"Earlier A","order":1}]"#],
         )
         .await
         .expect("waec refs");
         conn.execute(
             "UPDATE subtopics SET lesson_refs=?1",
-            [r#"[{"id":"lesson:a","title":"Old A","order":1}]"#],
+            [r#"[{"id":"lesson:a","title":"Earlier A","order":1}]"#],
         )
         .await
         .expect("subtopic refs");
-        for (id, title) in [("lesson:a", "Old A"), ("lesson:b", "B")] {
+        for (id, title) in [("lesson:a", "Earlier A"), ("lesson:b", "B")] {
             conn.execute(
                 "INSERT INTO lessons (id,status,title,description,subject,level,estimated_minutes,objectives,content,checks,misconceptions,summary,example_question_refs,provenance,content_hash) VALUES (?1,'published',?2,'{}','english-language','secondary',5,'[]','[]','[]','[]','[]','[]','{}','hash')",
                 [id, title],
@@ -1412,17 +1163,17 @@ mod tests {
         bank_schema(&conn, &["topics", "subtopics"]).await;
         conn.execute(
             "INSERT INTO topics VALUES ('comprehension','english-language','JAMB','Comprehension',1,0,'[]','[]',?1)",
-            [r#"[{"id":"lesson:old","title":"Old","order":1},{"id":"lesson:tail","title":"Tail","order":2}]"#],
+            [r#"[{"id":"lesson:previous","title":"Earlier","order":1},{"id":"lesson:tail","title":"Tail","order":2}]"#],
         )
         .await
         .expect("topic with existing refs");
         conn.execute(
             "INSERT INTO subtopics VALUES ('intro','comprehension','Intro',1,'[]',?1)",
-            [r#"[{"id":"lesson:old","title":"Old","order":1},{"id":"lesson:tail","title":"Tail","order":2}]"#],
+            [r#"[{"id":"lesson:previous","title":"Earlier","order":1},{"id":"lesson:tail","title":"Tail","order":2}]"#],
         )
         .await
         .expect("subtopic with existing refs");
-        for (id, title) in [("lesson:old", "Old"), ("lesson:tail", "Tail")] {
+        for (id, title) in [("lesson:previous", "Earlier"), ("lesson:tail", "Tail")] {
             conn.execute(
                 "INSERT INTO lessons (id,status,title,description,subject,level,estimated_minutes,objectives,content,checks,misconceptions,summary,example_question_refs,provenance,content_hash) VALUES (?1,'published',?2,'{}','english-language','secondary',5,'[]','[]','[]','[]','[]','[]','{}','hash')",
                 [id, title],
@@ -1460,7 +1211,7 @@ mod tests {
             .expect("refs");
         let visible = refs.topic("comprehension");
         let ids: Vec<_> = visible.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["lesson:new", "lesson:old", "lesson:tail"]);
+        assert_eq!(ids, ["lesson:new", "lesson:previous", "lesson:tail"]);
         let orders: Vec<_> = visible.iter().map(|r| r.order).collect();
         assert_eq!(orders, [1, 2, 3]);
         let visible_subtopic = refs.subtopic("comprehension", "intro");
@@ -1469,7 +1220,7 @@ mod tests {
                 .iter()
                 .map(|r| r.id.as_str())
                 .collect::<Vec<_>>(),
-            ["lesson:new", "lesson:old", "lesson:tail"]
+            ["lesson:new", "lesson:previous", "lesson:tail"]
         );
 
         let mut rows = conn
@@ -1489,7 +1240,7 @@ mod tests {
         let stored: Vec<ContentReference> = serde_json::from_str(&raw).expect("stored json");
         assert_eq!(
             stored.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            ["lesson:new", "lesson:old", "lesson:tail"]
+            ["lesson:new", "lesson:previous", "lesson:tail"]
         );
         assert_eq!(
             stored.iter().map(|r| r.order).collect::<Vec<_>>(),
@@ -1628,12 +1379,12 @@ mod tests {
         bank_schema(&conn, &["topics", "subtopics"]).await;
         conn.execute(
             "INSERT INTO topics VALUES ('comprehension','english-language','JAMB','Comprehension',1,0,'[]','[]',?1)",
-            [r#"[{"id":"lesson:a","title":"Old A","order":1}]"#],
+            [r#"[{"id":"lesson:a","title":"Earlier A","order":1}]"#],
         )
         .await
         .expect("topic with existing ref");
         conn.execute(
-            "INSERT INTO lessons (id,status,title,description,subject,level,estimated_minutes,objectives,content,checks,misconceptions,summary,example_question_refs,provenance,content_hash) VALUES ('lesson:a','published','Old A','{}','english-language','secondary',5,'[]','[]','[]','[]','[]','[]','{}','hash')",
+            "INSERT INTO lessons (id,status,title,description,subject,level,estimated_minutes,objectives,content,checks,misconceptions,summary,example_question_refs,provenance,content_hash) VALUES ('lesson:a','published','Earlier A','{}','english-language','secondary',5,'[]','[]','[]','[]','[]','[]','{}','hash')",
             (),
         )
         .await

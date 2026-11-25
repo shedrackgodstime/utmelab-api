@@ -11,7 +11,7 @@ An admin may request a rebuild without a restart through
 `POST /api/internal/admin/sync/resync` or the `resync_now` tool on `/mcp/admin`.
 Both surfaces call one store function behind their own gates, and that function
 enforces `SYNC_RESYNC_ENABLED`. The gate defaults to false because the operation
-is deliberate and is not a migration tool. The keyed mirror keeps the control
+is deliberate and is not a repair tool. The keyed mirror keeps the control
 reachable when the internal route sits behind the proxy and SSH is unavailable.
 The request is single-flight and does not disturb the serving replica. The
 supervisor pauses writes and waits for committed local work to reach Turso
@@ -21,13 +21,13 @@ work. After a successful drain, the supervisor aborts the current root, builds
 and verifies a candidate at a staged path, then swaps it in under the write
 lock. The swap retires connections, quarantines the displaced files, promotes
 the staged artifacts, and refreshes caches. Writes resume only after the swap.
-A failed candidate or failed swap restores the old files and pool. Quarantined
+A failed candidate or failed swap restores the previous files and pool. Quarantined
 files are kept for diagnosis.
 
 ## Consequences
 
 Corrupt or stale local state can be replaced while the process stays up. The
-verification work runs off to the side, so readers keep using the old replica
+verification work runs off to the side, so readers keep using the previous replica
 until a verified replacement exists. The swap itself is short and serialized
 with writes. Committed local work is drained to Turso before the swap, so an
 operator-triggered resync does not discard it. If the drain cannot finish in

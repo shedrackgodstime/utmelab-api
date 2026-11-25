@@ -43,7 +43,7 @@ result.
   state. The first database request wakes it with one locked pull before
   serving.
 - Active synchronization uses Turso long-polling. There is no interval-pull
-  mode or legacy polling configuration.
+  mode or previous polling configuration.
 - Long-poll duration is bounded to 1-5 seconds by configuration, and admin
   status records write waits caused by sync serialization.
 - Public discovery metadata is cached in a bounded in-process tree keyed by
@@ -149,7 +149,7 @@ Status: baseline load-tested. Broader resource profiling remains.
 1. Done. Authentication, scopes, admin boundaries, and public route inventory
    were rechecked after the read changes.
 2. Done. Remaining `unwrap`, `expect`, and panic calls are test-only, except
-   for no production panic path. Migration fallback now returns an error.
+   for no production panic path. Schema mismatch now returns an error.
 3. Done. Public discovery routes expose metadata only. Keyed question routes
    retain answer and explanation access according to their existing contract.
 4. Done. Obsolete unbounded catalog readers are test-only and cannot enter the

@@ -125,7 +125,7 @@ trap rollback_on_failure EXIT
 # A per-app unit for this name means two units would own the same port. The
 # template instance is the only owner; say so instead of fighting it.
 if ${SYSTEMCTL} is-active --quiet "${SERVICE}" 2>/dev/null; then
-  say "WARNING: legacy unit ${SERVICE}.service is active too; retire it (system verify)"
+  say "WARNING: previous unit ${SERVICE}.service is active too; retire it (system verify)"
 fi
 
 # The service's runtime user is not this script's user, so the release has to be

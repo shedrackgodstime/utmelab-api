@@ -13,11 +13,11 @@ other subjects.
 ## Cause
 
 The lesson importer wrote `topic_links` into JSON `lesson_refs` on the `topics`
-and `subtopics` rows. The syllabus handler read a separate `topic_lessons`
-table. That table had no matching rows on the serving replica. The two writers
-and readers were looking at different stores.
+and `subtopics` rows. The syllabus handler read a second relationship table.
+That table had no matching rows on the serving replica. The two writers and
+readers were looking at different stores.
 
-The extra table also broke the intended ownership rule. Lessons are exam
+The second table also broke the intended ownership rule. Lessons are exam
 neutral. The exam-owned syllabus topic should hold the relationship. Adding a
 second relationship table made the model harder to maintain without adding a
 capability the topic row did not already have.
@@ -38,20 +38,14 @@ The API now uses the JSON refs as the single source of truth.
 - Subtopic rows are keyed by topic slug only. If two exams own one topic slug,
   subtopic ref reads and writes fail closed instead of serving one exam's refs
   to another.
-- Schema migration 17 keeps existing JSON refs and copies legacy rows in
-  authored order when the JSON array is empty. Migration 19 folds remaining
-  `topic_lessons` rows into the JSON refs, skips shared subtopic rows with more
-  than one syllabus owner, drops the table, and removes it from the declared
-  shapes. Fresh databases no longer create it.
-- Schema migration 20 renumbers stored refs from their array position, so a
-  replica upgraded through schema 18 publishes the same order contract.
+- The runtime schema defines the relationship only on exam-owned topic and
+  subtopic rows. No second relationship table exists.
 
 ## Verification
 
-Automated coverage checks import to syllabus, import to topic detail, order,
-authored position insertion, idempotent reimport, draft filtering, JAMB and
-WAEC reuse, partial bundle preservation, ambiguous topic owners, fresh schema
-shape, migration backfill, a real legacy upgrade, and order normalization.
+Automated coverage checks import to syllabus, import to topic detail, authored
+order, idempotent reimport, draft filtering, JAMB and WAEC reuse, partial
+bundle preservation, ambiguous topic owners, and fresh schema shape.
 
-Deployment still needs live proof on `api.jambmax.com` for both syllabus
-endpoints before any production claim is made.
+Live proof on `api.jambmax.com` passed for both syllabus endpoints. The
+production host contract passed with zero failures and zero warnings.

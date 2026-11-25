@@ -45,8 +45,6 @@ meaning:
 - `question_count` and the summary counts describe live practice-bank
   coverage. They are not counts of syllabus requirements or questions set by
   the board.
-- `has_note` and `note_id` describe API study-note availability. They are not
-  the official syllabus document's notes column.
 - `subject.objective_paper_questions` describes a paper's stated question
   count. It is not part of the syllabus tree.
 - A topic's `weight` is not a substitute for source ordering or a section.
@@ -195,8 +193,7 @@ permission to reproduce the document.
 - A test fixture based on an official document verifies its section order,
   topic membership, and distinction between content statements and
   objectives.
-- Source-document notes cannot be mistaken for `TopicNote` study content or
-  `has_note` availability.
+- Source-document notes cannot be mistaken for lesson content.
 - Missing, untranscribed, and source-confirmed-empty data have distinct,
   documented representations.
 - Existing clients can continue reading the current topic tree and
@@ -204,7 +201,7 @@ permission to reproduce the document.
   filtering, and shared-syllabus ownership retain their semantics.
 - OpenAPI and endpoint documentation describe the new fields and state that
   the API does not infer or author missing official curriculum.
-- No proposal example or migration creates syllabus statements that are not
+- No proposal example or schema change creates syllabus statements that are not
   present in a cited source.
 
 ## Non-goals

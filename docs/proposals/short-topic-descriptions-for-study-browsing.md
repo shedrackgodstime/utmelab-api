@@ -73,7 +73,7 @@ The example is illustrative, not authored curriculum copy. Requirements:
    after the source policy is clear.
 4. Project the optional value through authenticated and public syllabus
    responses, as applicable, and update OpenAPI.
-5. Test old source records without descriptions, new records with descriptions,
+5. Test previous source records without descriptions, new records with descriptions,
    and unchanged objective/subtopic behavior.
 
 ## Acceptance criteria

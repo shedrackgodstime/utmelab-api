@@ -405,10 +405,10 @@ impl McpServer {
         self.set_revoked(&args.prefix, false, &context).await
     }
 
-    /// Mint a replacement for a key and revoke the old prefix. Needs the
+    /// Mint a replacement for a key and revoke the previous prefix. Needs the
     /// `manage:keys` scope.
     #[tool(
-        description = "Rotate a key: mint a replacement, revoke the old prefix. Needs manage:keys.",
+        description = "Rotate a key: mint a replacement, revoke the previous prefix. Needs manage:keys.",
         meta = scope_meta(SCOPE_MANAGE_KEYS)
     )]
     async fn rotate_key(

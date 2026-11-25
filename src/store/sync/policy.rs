@@ -199,11 +199,7 @@ fn classify_message(message: &str) -> ErrorClass {
     {
         return ErrorClass::Configuration;
     }
-    if m.contains("no such table")
-        || m.contains("no such column")
-        || m.contains("schema")
-        || m.contains("migration")
-    {
+    if m.contains("no such table") || m.contains("no such column") || m.contains("schema") {
         return ErrorClass::Schema;
     }
     if m.contains("429") || m.contains("rate limit") || m.contains("too many requests") {
@@ -273,7 +269,7 @@ impl RetryPolicy {
     }
 }
 
-/// How old the last successful pull may be while a surface still trusts the
+/// Age limits for the last successful pull while a surface still trusts the
 /// replica. Content and credentials are deliberately separate budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreshnessPolicy {
@@ -317,8 +313,8 @@ pub struct SyncPolicy {
     pub retry: RetryPolicy,
     pub freshness: FreshnessPolicy,
     /// Whether a full replica rebuild may be requested. Off by default: the
-    /// operation is deliberate and is not a migration tool. Both admin
-    /// surfaces consult this one value.
+    /// operation is deliberate and is not a repair tool. Both admin surfaces
+    /// consult this one value.
     pub resync_enabled: bool,
     /// How long a rebuild may pause writes and drain pending local work. A
     /// drain that cannot finish in this window aborts the rebuild and leaves

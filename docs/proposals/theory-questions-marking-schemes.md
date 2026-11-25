@@ -133,8 +133,8 @@ Reveals the full line-by-line marking rubric. Each line of working shows its exa
 
 ## 6. Implementation Roadmap
 
-1. **Step 1: Schema Migration & Storage Engine**
-   - Add table `theory_questions` to libSQL startup schema and replica migrations.
+1. **Step 1: Schema shape & storage engine**
+   - Add table `theory_questions` to the libSQL startup schema and replica shape.
    - Establish unique indexes on `(exam, subject, year, question_number)`.
 
 2. **Step 2: Core Domain & Wire Models**

@@ -47,7 +47,7 @@ const RETRIES: u32 = 5;
 pub struct ConnPool {
     idle: Mutex<Vec<(u64, turso::Connection)>>,
     /// The replica these pooled connections belong to. A stale request that
-    /// already read the old handle must never open a replacement connection
+    /// already read the previous handle must never open a replacement connection
     /// against it: it retries so it re-reads the published handle instead.
     owner: std::sync::RwLock<Option<SyncDb>>,
     capacity: usize,
@@ -158,7 +158,7 @@ impl ConnPool {
                 None if !self.owns(db) => {
                     // The request read a replica that has since been replaced.
                     // Give it back to the caller so it re-reads the published
-                    // handle; never open a pooled connection for the old file.
+                    // handle; never open a pooled connection for the previous file.
                     return Err(AppError::DbContended);
                 }
                 None => {
@@ -347,46 +347,55 @@ mod tests {
     /// window where readers have no handle.
     #[tokio::test]
     async fn install_publishes_a_prepared_pool_and_retires_stale_connections() {
-        let old = replica().await;
+        let previous = replica().await;
         let new = replica().await;
         let pool = ConnPool::new(1);
         let budgets = crate::store::sync::SyncPolicy::default().budgets;
 
-        pool.fill(&old, budgets).await;
-        let (old_conn, old_gen) = pool.take(&old, budgets).await.expect("old connection");
+        pool.fill(&previous, budgets).await;
+        let (previous_conn, previous_gen) = pool
+            .take(&previous, budgets)
+            .await
+            .expect("previous connection");
 
         let (gen, prepared) = pool.prepare(&new, budgets).await.expect("prepared pool");
-        assert_eq!(gen, old_gen + 1);
-        assert!(pool.owns(&old), "prepare must not publish the new replica");
+        assert_eq!(gen, previous_gen + 1);
+        assert!(
+            pool.owns(&previous),
+            "prepare must not publish the new replica"
+        );
         assert!(!pool.owns(&new));
 
         pool.install(&new, gen, prepared).await;
         assert!(pool.owns(&new));
-        assert!(!pool.owns(&old));
+        assert!(!pool.owns(&previous));
 
-        pool.put(old_conn, old_gen).await;
+        pool.put(previous_conn, previous_gen).await;
         let (conn, tag) = pool.take(&new, budgets).await.expect("new connection");
         assert_eq!(tag, gen, "a stale connection must never be reused");
         pool.put(conn, tag).await;
     }
 
-    /// Once the owner changes, a request holding the old handle retries
+    /// Once the owner changes, a request holding the previous handle retries
     /// instead of opening a new pooled connection against the discarded file.
     #[tokio::test]
     async fn a_stale_request_cannot_open_a_connection_for_the_replaced_replica() {
-        let old = replica().await;
+        let previous = replica().await;
         let new = replica().await;
         let pool = ConnPool::new(1);
         let budgets = crate::store::sync::SyncPolicy::default().budgets;
 
-        pool.fill(&old, budgets).await;
-        let (_old_conn, _) = pool.take(&old, budgets).await.expect("old connection");
+        pool.fill(&previous, budgets).await;
+        let (_previous_conn, _) = pool
+            .take(&previous, budgets)
+            .await
+            .expect("previous connection");
         let (gen, prepared) = pool.prepare(&new, budgets).await.expect("prepared pool");
         pool.install(&new, gen, prepared).await;
 
         let (new_conn, tag) = pool.take(&new, budgets).await.expect("new connection");
         assert!(matches!(
-            pool.take(&old, budgets).await,
+            pool.take(&previous, budgets).await,
             Err(AppError::DbContended)
         ));
         pool.put(new_conn, tag).await;

@@ -62,7 +62,7 @@ Under the previous model, client requests frequently encounter high tail latency
 * **Fix Point Queries**: Rewrite `get_book` in `src/store/chapters.rs` to run `WHERE id = ?1 LIMIT 1` instead of scanning all records in memory.
 
 ### Phase 2: Schema Hardening & Foreign Key Indexes
-* Apply Migration 11 in `src/store/schema.rs` to add covering indexes on `chapter_exercises(chapter_id)`, `exam_traps(chapter_id, section_id)`, and `exam_recall_checks(chapter_id, section_id)`.
+* Declare covering indexes for every table the API reads by parent id.
 * Enforce pagination and limits on `list_traps` and `list_recall_checks`.
 * Convert `import_chapter` into atomic statement batches using `execute_write_batch`.
 

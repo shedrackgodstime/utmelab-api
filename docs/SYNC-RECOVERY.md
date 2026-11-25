@@ -36,20 +36,20 @@ new writes, then waits for pending local work to reach Turso. Reads keep using
 the serving replica. The wait is bounded by `SYNC_RESYNC_DRAIN_SECS`, which
 defaults to 120. A drain that cannot finish aborts the operation and leaves the
 serving replica and queued work untouched. Only after the drain succeeds does
-the supervisor advance the rebuild epoch, retire the old sync root, build a
+the supervisor advance the rebuild epoch, retire the previous sync root, build a
 fresh replica at a `.resync-<epoch>-<pid>` path, pull from Turso, and verify the
 schema contract there. Only a verified candidate reaches the swap. The swap
 takes the write lock, retires pooled connections, renames the serving replica
 and all sidecars with `.resync-superseded-`, promotes the staged artifacts,
 reopens them at `REPLICA_PATH`, refreshes caches, and clears pending write
 counters. Writes resume after that point. A failed candidate or failed swap
-restores the displaced files and the old connection pool. No process restart is
+restores the displaced files and the previous connection pool. No process restart is
 needed.
 
 Set `SYNC_RESYNC_ENABLED=1` only for an operator rebuild. A full resync does
 not discard committed local work: it waits for that work to reach Turso first.
 Use it when the serving copy is stale or wrong and cloud holds the truth. Never
-use it for migration between databases. Check `sync_resync_enabled`,
+use it for replica rebuilds. Check `sync_resync_enabled`,
 `sync_resync_pending`, and `sync_resync_draining` before and after the call. The
 `status` tool on `/mcp/admin` returns the same admin status with an admin key,
 which is the reachable path when the session route is not.
@@ -69,7 +69,7 @@ A failed rebuild logs `sync_resync_stage_not_verified`,
 
 Keep the quarantined file until the incident is understood. It may contain
 evidence needed for diagnosis. Confirm that the replacement reaches ready
-state before removing any old replica artifacts. Failed candidates are kept
+state before removing any previous replica artifacts. Failed candidates are kept
 with a `.resync-failed-` suffix and displaced serving files with a
 `.resync-superseded-` suffix.
 

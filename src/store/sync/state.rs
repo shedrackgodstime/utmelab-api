@@ -416,7 +416,7 @@ pub fn transition(
 
 /// The single readiness answer. `Ready` means content and credentials are
 /// both inside budget. A degraded replica can still serve content while its
-/// credential view is too old.
+/// credential view is stale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Readiness {
     Ready,

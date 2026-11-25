@@ -2014,7 +2014,7 @@ pub async fn subject_stats(
             // answer+explanation scope must be a pass whose content_hash still matches
             // the question. Computing it as one windowed pass over `verifications`
             // (then a join) replaces the per-row correlated EXISTS over json_each that
-            // the old `verified_predicate` form ran for every question row. Same
+            // the previous `verified_predicate` form ran for every question row. Same
             // result, fewer scans (measured against the live replica:
             // `subject_stats` 100ms -> 72ms mean for JAMB). Semantics are unchanged,
             // so the store's existing subject_stats tests still pin the rule.
@@ -2649,11 +2649,11 @@ mod tests {
         .await
         .expect("insert lekki");
         conn.execute(
-            "INSERT INTO novels VALUES ('old','Old Book','B',NULL,'WAEC','[2024]','literature',0,'syn','Accra','past',NULL)",
+            "INSERT INTO novels VALUES ('previous','Earlier Book','B',NULL,'WAEC','[2024]','literature',0,'syn','Accra','past',NULL)",
             (),
         )
         .await
-        .expect("insert old");
+        .expect("insert previous");
         conn.execute(
             "INSERT INTO novel_chapters VALUES ('lekki',1,'Arrival',NULL,'[\"bus\"]')",
             (),
@@ -3096,7 +3096,7 @@ mod tests {
         assert_eq!(all.len(), 2);
         // Newest prescription first, then title.
         assert_eq!(all[0].id, "lekki");
-        assert_eq!(all[1].id, "old");
+        assert_eq!(all[1].id, "previous");
         assert!(all[0].featured);
         assert_eq!(all[0].year_prescribed, vec![2025, 2026]);
         assert_eq!(all[1].year_published, None);
@@ -3109,7 +3109,7 @@ mod tests {
             .await
             .expect("year filter");
         assert_eq!(y2024.len(), 1);
-        assert_eq!(y2024[0].id, "old");
+        assert_eq!(y2024[0].id, "previous");
         let lit = list_novels(&s, Some("WAEC"), None, None, Some("literature"))
             .await
             .expect("exam+category filter");

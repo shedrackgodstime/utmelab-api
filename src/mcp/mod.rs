@@ -20,8 +20,8 @@
 //! and checks the same scopes HTTP checks. One identity, one scope vocabulary,
 //! one gate.
 //!
-//! Both servers are stateless: `legacy_session_mode(false)` keeps every request
-//! on the stateless path, so no `Mcp-Session-Id` is minted and no protocol
+//! Both servers are stateless. The transport is configured so every request
+//! stays on the stateless path, no `Mcp-Session-Id` is minted, and no protocol
 //! state outlives a request. That is what lets one shared instance per surface
 //! serve every caller without ever holding someone else's identity.
 //!

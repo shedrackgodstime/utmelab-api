@@ -15,7 +15,7 @@ GitHub Release or run the workflow manually, and it builds and ships.
 | **Manual release** | Actions → `deploy-api` → **Run workflow** with the Cargo version | CI verifies the version → builds API + site → ships → readiness-checks. |
 | **Tagged release** | `gh release create v0.0.1 --generate-notes` | publishes the tag and triggers deployment; the release tag must exactly match `Cargo.toml`. |
 | **A deploy failed** | previous release | the run goes **red**, the gate restores the previous release and checks it before returning. Nothing is pruned. Fix and run it again. |
-| **Roll back** | `sudo system rollback utmelab-api` | flips to the previous release; restores the old one if the target does not come up healthy. |
+| **Roll back** | `sudo system rollback utmelab-api` | flips to the previous release; restores the previous one if the target does not come up healthy. |
 
 Deploys are **serialized** by the workflow (`concurrency: deploy-api`). The gate
 prunes release directories, so two overlapping runs could delete the release the
@@ -35,7 +35,7 @@ So when a version has to go out by hand:
 2. publish the release for that tag, which re-runs the same build through the
    tagged path.
 
-Do not publish an old release to tidy the list. Publishing v0.0.3 after
+Do not publish an previous release to tidy the list. Publishing v0.0.3 after
 v0.0.5 deploys v0.0.3, and the gate rolls production back to it. The tags
 are the record; the release says what is live.
 
@@ -134,7 +134,7 @@ sudo system deploy preview           # what a deploy would do (read-only)
 checks the manifest's mode, the unit's enable/active state, that the process runs
 as the manifest's `RUNTIME_USER`, that the release tree is writable by the CI
 identity, that the Caddy port matches `PORT`, that the health contract holds
-locally and publicly, and then the host-level traps: legacy per-app units, legacy
+locally and publicly, and then the host-level traps: previous per-app units, previous
 gates, and sudoers files pointing at commands that no longer exist. Exit is
 non-zero if any contract is broken.
 
@@ -195,7 +195,7 @@ Host config is **installed copies**, never re-read from the repo:
 
 | On the host | Repo source | Effect of not updating it |
 |---|---|---|
-| `/etc/deploy-service/utmelab-api.env` | the manifest (secrets included, so it is not in git) | the service boots with the old values |
+| `/etc/deploy-service/utmelab-api.env` | the manifest (secrets included, so it is not in git) | the service boots with the previous values |
 | `/usr/local/bin/deploy-service`, `/usr/local/bin/system` | `docs/deployment/host/` | the gate or tooling is stale |
 | `/etc/systemd/system/utmelab@.service` | `docs/deployment/host/utmelab@.service` | unit hardening/ExecStart drifts |
 | `/etc/caddy/Caddyfile` | `docs/deployment/host/Caddyfile` | per-service sites stop being imported |

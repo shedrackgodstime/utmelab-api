@@ -31,7 +31,7 @@ There are related but non-equivalent API records:
 - `/api/v1/exam-practice` returns `ExamRecallCheck` items written in an exam's
   own wording. These belong to exam-practice use cases.
 - `TopicNote.active_recall_checks` represents learning checks, but they are
-  attached to the legacy topic-note model and are not section-anchored
+  attached to the previous topic-note model and are not section-anchored
   textbook teaching content.
 - Textbook exercises provide problem/answer/solution material, but the
   contract does not identify a subset as short formative checks positioned
@@ -125,6 +125,6 @@ use synthetic checks only; absent source-authored checks remain absent.
   count.
 - It does not ask the API to choose a learner's next activity, schedule
   review, store learner attempts, or own learner progress.
-- It does not require clients to use active recall checks from legacy notes.
+- It does not require clients to use active recall checks from previous notes.
 - It does not prescribe a session length or force one pedagogical pattern on
   every subject.

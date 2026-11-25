@@ -148,10 +148,10 @@ exam-neutral lessons. One topic may reference many lessons, and one lesson may
 be referenced by topics from many exams. The relationship lives on the topic
 or subtopic row. Lessons carry no exam identity.
 
-The replacement syllabus response may retain `subtopics` when the source
-syllabus has them. It must remove the legacy `has_note` and `note_id` fields.
-Subtopics may also carry `lesson_refs` when a lesson is placed more precisely
-than the parent topic.
+The syllabus response may retain `subtopics` when the source
+syllabus has them. It carries only the fields in this contract. Note content
+lives in lessons and is reached through `lesson_refs`. Subtopics may also carry
+`lesson_refs` when a lesson is placed more precisely than the parent topic.
 `question_count` and `summary` counts may remain as catalogue metadata, but
 they do not represent learner progress.
 

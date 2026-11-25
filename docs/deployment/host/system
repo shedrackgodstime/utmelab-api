@@ -286,13 +286,13 @@ cmd_verify() {
     case "$(basename "$f")" in
     utmelab@.service) ;;
     utmelab*.service)
-      bad "legacy per-app unit present: $(basename "$f") (two units would own one port)"
+      bad "previous per-app unit present: $(basename "$f") (two units would own one port)"
       ;;
     *) ;;
     esac
   done
   for f in /usr/local/bin/utmelab-deploy /usr/local/bin/utmelab-api-deploy; do
-    [ -f "$f" ] && warn "legacy gate still installed: $f"
+    [ -f "$f" ] && warn "previous gate still installed: $f"
   done
   local s
   for s in "${SUDOERS_DIR}"/*; do

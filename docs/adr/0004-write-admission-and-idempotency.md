@@ -14,4 +14,4 @@ cannot cause a client retry to mint another key.
 ## Enforcement
 
 `src/store/write.rs` owns admission. `api_keys.idempotency_hash` has a unique
-constraint. Account and schema tests cover retry behavior and migration.
+constraint. Account and schema tests cover retry behavior and shape checks.

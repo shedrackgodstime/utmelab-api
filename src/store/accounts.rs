@@ -632,8 +632,8 @@ fn check_owner(owner: &str) -> Result<&str, AppError> {
     Ok(owner)
 }
 
-/// Rotate a key: mint a replacement, then revoke the old prefix so it stops
-/// working. The replacement carries the old row's tier, scopes, and owner
+/// Rotate a key: mint a replacement, then revoke the previous prefix so it stops
+/// working. The replacement carries the previous row's tier, scopes, and owner
 /// unchanged, because rotating a credential must not change what its holder
 /// may do: a fixed replacement would hand a commercial caller `manage:keys`.
 /// Returns the new plaintext key exactly once: the table only ever holds the
@@ -666,13 +666,13 @@ pub async fn rotate_key(s: &DbState, prefix: &str, actor: &str) -> Result<String
         }
     })
     .await?;
-    // Mint the replacement with the old key's authority. The local insert
-    // commits even when the cloud push fails; we proceed to revoke the old key
+    // Mint the replacement with the previous key's authority. The local insert
+    // commits even when the cloud push fails; we proceed to revoke the previous key
     // regardless.
     let full = match create_key_raw(s, &tier, &scopes, &owner, None).await {
         Ok(full) => full,
         Err(_) => {
-            // Push failed but the insert committed locally. Revoke the old
+            // Push failed but the insert committed locally. Revoke the previous
             // key, then surface the error so the caller knows to retry.
             let _ = set_revoked(s, prefix, true, actor).await;
             return Err(AppError::Upstream(
@@ -1395,7 +1395,7 @@ mod tests {
         );
     }
 
-    /// Rotation carries the old key's authority across unchanged. A fixed
+    /// Rotation carries the previous key's authority across unchanged. A fixed
     /// replacement would escalate a commercial key to `manage:keys`, so a
     /// customer key rotation could hand out administration.
     #[tokio::test]
@@ -1419,7 +1419,7 @@ mod tests {
         // Offline: the local rows still commit and the push remains pending.
         assert!(rotate_key(&s, "k1", "root").await.is_ok());
 
-        // The old prefix is revoked locally.
+        // The previous prefix is revoked locally.
         assert!(verify_key(&s, "k1.secret").await.is_err());
         let replacement = list_keys(&s, None)
             .await
