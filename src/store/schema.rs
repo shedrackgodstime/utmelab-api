@@ -46,6 +46,31 @@ pub(crate) const INDEXES: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_theory_unique ON theory_questions (exam, subject, year, paper, question_number)",
 ];
 
+/// Indexes for pipeline-owned tables. The pipeline may not have installed
+/// these tables when the API first boots, so they are applied opportunistically
+/// by [`ensure_schema`] instead of being part of the test fixture's API-only
+/// schema.
+pub(crate) const OPTIONAL_INDEXES: &[(&str, &str)] = &[
+    // Read paths used by the Content API syllabus endpoint. These tables are
+    // pipeline-owned; the API only adds indexes for the queries it serves.
+    (
+        "questions",
+        "CREATE INDEX IF NOT EXISTS idx_questions_exam_subject_subtopic ON questions (exam, subject, subtopic_id)",
+    ),
+    (
+        "topics",
+        "CREATE INDEX IF NOT EXISTS idx_topics_exam_subject_order ON topics (exam, subject, \"order\", slug)",
+    ),
+    (
+        "subtopics",
+        "CREATE INDEX IF NOT EXISTS idx_subtopics_topic_order ON subtopics (topic, \"order\", slug)",
+    ),
+    (
+        "lessons",
+        "CREATE INDEX IF NOT EXISTS idx_lessons_status_id ON lessons (status, id)",
+    ),
+];
+
 /// Every table the store reads, and the columns it depends on. This is the
 /// list `check_shapes` enforces against the live replica. A table with no
 /// columns asserted (`countries`) only needs to exist, because the meta
@@ -316,6 +341,25 @@ pub async fn ensure_schema(s: &DbState) -> Result<(), AppError> {
     }
     for index in INDEXES {
         super::write::execute_ddl_local(s, index).await?;
+    }
+    for (table, index) in OPTIONAL_INDEXES {
+        let present = super::with_conn(s, |conn| {
+            let table = (*table).to_owned();
+            async move {
+                let mut rows = conn
+                    .query(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
+                        [table.as_str()],
+                    )
+                    .await
+                    .map_err(super::upstream)?;
+                Ok(rows.next().await.map_err(super::upstream)?.is_some())
+            }
+        })
+        .await?;
+        if present {
+            super::write::execute_ddl_local(s, index).await?;
+        }
     }
     Ok(())
 }
