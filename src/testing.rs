@@ -327,7 +327,9 @@ pub(crate) fn db_state_without_db(ready: bool, permits: usize) -> DbState {
             crate::store::schema::CONTRACT_VERSION
         ))),
         discovery_cache: Arc::new(tokio::sync::RwLock::new(None)),
-        catalog_cache: Arc::new(tokio::sync::RwLock::new(None)),
+        catalog_cache: Arc::new(tokio::sync::RwLock::new(
+            crate::state::CatalogCacheValue::default(),
+        )),
         paper_metadata_cache: Arc::new(tokio::sync::RwLock::new(None)),
         media_base_url: Arc::from(crate::config::DEFAULT_MEDIA_BASE_URL),
     }

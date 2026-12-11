@@ -270,7 +270,9 @@ pub struct Subject {
     pub syllabus_subject: Option<String>,
 }
 
-/// A topic within one exam's syllabus.
+/// A topic within one exam's syllabus, with its subtopics. The detail
+/// surface serves the whole node: a caller who asked for this topic gets
+/// its children in the same answer, not a bare row and a second request.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
 pub struct Topic {
     pub slug: String,
@@ -282,10 +284,33 @@ pub struct Topic {
     /// never "worth nothing". A fabricated weight would reach
     /// consumers as a fact.
     pub weight: u32,
+    /// Questions attributed to this topic's subtopics. Zero where the bank
+    /// holds none yet: absence of practice, stated plainly.
+    pub question_count: usize,
     /// Examinable statements attached at topic level. Empty where the
     /// board states none, never invented.
     pub objectives: Vec<String>,
+    /// Countries this topic belongs to. Empty means every member country.
+    pub countries: Vec<String>,
+    pub subtopics: Vec<Subtopic>,
     #[serde(default)]
+    pub lesson_refs: Vec<ContentReference>,
+}
+
+/// One subtopic under a topic, as topic detail serves it. Country scope is
+/// inherited from the parent topic: a subtopic row carries no scope of its
+/// own, so the field repeats the topic's rather than restating a row field.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct Subtopic {
+    pub slug: String,
+    pub name: String,
+    pub order: u32,
+    /// Questions attributed to this subtopic.
+    pub question_count: usize,
+    pub objectives: Vec<String>,
+    /// Inherited from the parent topic.
+    pub countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lesson_refs: Vec<ContentReference>,
 }
 

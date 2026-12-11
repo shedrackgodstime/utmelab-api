@@ -1057,8 +1057,12 @@ pub async fn get_question(
     .await
 }
 
-/// One topic by identity. `None` when absent: the handler, not the
-/// store, decides that means 404.
+/// One topic by identity, with its subtopics. `None` when absent: the
+/// handler, not the store, decides that means 404. Subtopics are keyed by
+/// topic slug alone, the same join the subject tree runs, so this read
+/// relies on the bank holding topic slugs unique across offerings. The
+/// syllabus lesson-refs reader fails closed if that ever breaks; this path
+/// shares the assumption without re-checking it.
 pub async fn get_topic(
     s: &DbState,
     exam: &str,
@@ -1076,7 +1080,7 @@ pub async fn get_topic(
         let titles = titles.clone();
         async move {
             let mut stmt = conn
-            .prepare("SELECT slug,subject,exam,name,\"order\",weight,objectives,lesson_refs FROM topics WHERE exam=?1 AND subject=?2 AND slug=?3")
+            .prepare("SELECT slug,subject,exam,name,\"order\",weight,objectives,lesson_refs,countries FROM topics WHERE exam=?1 AND subject=?2 AND slug=?3")
             .await
             .map_err(upstream)?;
             let mut rows = stmt
@@ -1088,19 +1092,83 @@ pub async fn get_topic(
             };
             let objectives_raw: String = row.get(6).map_err(upstream)?;
             let lesson_refs_raw: String = row.get(7).map_err(upstream)?;
+            let countries: Vec<String> = {
+                let raw: String = row.get(8).map_err(upstream)?;
+                json_list(&raw, "topic.countries")?
+            };
             let lesson_refs = crate::store::lessons::visible_refs(
                 &lesson_refs_raw,
                 "topics.lesson_refs",
                 &titles,
             )?;
+            let topic_slug: String = row.get(0).map_err(upstream)?;
+            // Counts ride on the node, the same attribution the syllabus
+            // assembly rolls up: questions grouped by their subtopic tag.
+            let mut counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT subtopic_id, COUNT(*) FROM questions WHERE exam=?1 AND subject=?2 AND subtopic_id IS NOT NULL GROUP BY subtopic_id",
+                )
+                .await
+                .map_err(upstream)?;
+            let mut count_rows = stmt
+                .query([exam.as_str(), subject.as_str()])
+                .await
+                .map_err(upstream)?;
+            while let Some(count_row) = count_rows.next().await.map_err(upstream)? {
+                let tagged: String = count_row.get(0).map_err(upstream)?;
+                let total: i64 = count_row.get(1).map_err(upstream)?;
+                counts.insert(tagged, total as usize);
+            }
+            let mut subtopics: Vec<core::models::Subtopic> = Vec::new();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT slug,name,\"order\",objectives,COALESCE(lesson_refs,'[]') FROM subtopics WHERE topic=?1 ORDER BY \"order\",slug",
+                )
+                .await
+                .map_err(upstream)?;
+            let mut rows = stmt.query([topic_slug.as_str()]).await.map_err(upstream)?;
+            while let Some(row) = rows.next().await.map_err(upstream)? {
+                let objectives = match opt_string(
+                    row.get_value(3).map_err(upstream)?,
+                    "subtopic.objectives",
+                )? {
+                    Some(raw) => json_list(&raw, "subtopic.objectives")?,
+                    None => Vec::new(),
+                };
+                let refs_raw: String = row.get(4).map_err(upstream)?;
+                let subtopic_refs = crate::store::lessons::visible_refs(
+                    &refs_raw,
+                    "subtopics.lesson_refs",
+                    &titles,
+                )?;
+                let sub_slug: String = row.get(0).map_err(upstream)?;
+                subtopics.push(core::models::Subtopic {
+                    slug: sub_slug.clone(),
+                    name: row.get(1).map_err(upstream)?,
+                    order: req_int::<u32>(
+                        row.get_value(2).map_err(upstream)?,
+                        "subtopic.order",
+                    )?,
+                    question_count: counts.get(&sub_slug).copied().unwrap_or(0),
+                    objectives,
+                    countries: countries.clone(),
+                    lesson_refs: subtopic_refs,
+                });
+            }
+            let question_count: usize = subtopics.iter().map(|s| s.question_count).sum();
             Ok(Some(core::models::Topic {
-                slug: row.get(0).map_err(upstream)?,
+                slug: topic_slug,
                 subject: row.get(1).map_err(upstream)?,
                 exam: row.get(2).map_err(upstream)?,
                 name: row.get(3).map_err(upstream)?,
                 order: req_int::<u32>(row.get_value(4).map_err(upstream)?, "topic.order")?,
                 weight: req_int::<u32>(row.get_value(5).map_err(upstream)?, "topic.weight")?,
+                question_count,
                 objectives: json_list(&objectives_raw, "topic.objectives")?,
+                countries,
+                subtopics,
                 lesson_refs,
             }))
         }
@@ -1965,9 +2033,25 @@ pub async fn get_exam(s: &DbState, code: &str) -> Result<Option<core::models::Ex
 /// Build the whole static catalog in one gate permit: one scan of `exams`,
 /// one of `subjects`, and one joined pass over `topics`/`subtopics`. No
 /// per-subject round trip, no live question counts, so the answer changes only
-/// when the bank does.
-async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
-    with_conn(s, |conn| async move {
+/// when the bank does. With `lesson_refs`, published lesson placements ride
+/// on the nodes that carry them, filtered and titled exactly as the detail
+/// surfaces serve them. The published-titles read runs before the build,
+/// under its own permit, because it serves the whole snapshot at once.
+async fn build_catalog(
+    s: &DbState,
+    include_refs: bool,
+    include_counts: bool,
+) -> Result<core::models::Catalog, AppError> {
+    let titles = if include_refs {
+        crate::store::lessons::published_lesson_titles(s).await?
+    } else {
+        std::collections::HashMap::new()
+    };
+    with_conn(s, |conn| {
+        let titles = titles.clone();
+        let lesson_refs = include_refs;
+        let question_counts = include_counts;
+        async move {
         let mut exams: Vec<core::models::CatalogExam> = Vec::new();
         let mut rows = conn
             .query(
@@ -2007,7 +2091,7 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
         }
         let mut by_exam: std::collections::HashMap<String, Vec<core::models::CatalogSubject>> =
             std::collections::HashMap::new();
-        // Every subject carrying a complete pointer. The syllabus endpoint
+        // Every subject carrying a complete pointer. Subject detail
         // resolves such a subject to the owner's tree, so the catalog must not
         // attach its own rows even when the owner is missing from the snapshot.
         let mut pointed: std::collections::HashSet<(String, String)> =
@@ -2031,6 +2115,7 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
                     syllabus_exam: has_pointer.then_some(owner.0),
                     syllabus_subject: has_pointer.then_some(owner.1),
                     topics: Vec::new(),
+                    summary: None,
                 });
         }
 
@@ -2043,7 +2128,7 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
         > = std::collections::HashMap::new();
         let mut rows = conn
             .query(
-                "SELECT t.exam,t.subject,t.slug,t.name,t.\"order\",t.weight,t.objectives,t.countries,st.slug,st.name,st.\"order\",st.objectives FROM topics t LEFT JOIN subtopics st ON st.topic=t.slug ORDER BY t.exam,t.subject,t.\"order\",t.slug,st.\"order\",st.slug",
+                "SELECT t.exam,t.subject,t.slug,t.name,t.\"order\",t.weight,t.objectives,t.countries,st.slug,st.name,st.\"order\",st.objectives,COALESCE(t.lesson_refs,'[]'),COALESCE(st.lesson_refs,'[]') FROM topics t LEFT JOIN subtopics st ON st.topic=t.slug ORDER BY t.exam,t.subject,t.\"order\",t.slug,st.\"order\",st.slug",
                 (),
             )
             .await
@@ -2056,14 +2141,22 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
             if list.last().map(|t| t.slug.as_str()) != Some(slug.as_str()) {
                 let objectives: String = row.get(6).map_err(upstream)?;
                 let countries: String = row.get(7).map_err(upstream)?;
+                let topic_refs = if lesson_refs {
+                    let raw: String = row.get(12).map_err(upstream)?;
+                    crate::store::lessons::visible_refs(&raw, "topics.lesson_refs", &titles)?
+                } else {
+                    Vec::new()
+                };
                 list.push(core::models::CatalogTopic {
                     slug: slug.clone(),
                     name: row.get(3).map_err(upstream)?,
                     order: req_int::<u32>(row.get_value(4).map_err(upstream)?, "topic.order")?,
                     weight: req_int::<u32>(row.get_value(5).map_err(upstream)?, "topic.weight")?,
+                    question_count: None,
                     objectives: json_list(&objectives, "topic.objectives")?,
                     countries: json_list(&countries, "topic.countries")?,
                     subtopics: Vec::new(),
+                    lesson_refs: topic_refs,
                 });
             }
             let subtopic = opt_string(row.get_value(8).map_err(upstream)?, "subtopic.slug")?;
@@ -2075,6 +2168,16 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
                     Some(raw) => json_list(&raw, "subtopic.objectives")?,
                     None => Vec::new(),
                 };
+                let subtopic_refs = if lesson_refs {
+                    let raw: String = row.get(13).map_err(upstream)?;
+                    crate::store::lessons::visible_refs(
+                        &raw,
+                        "subtopics.lesson_refs",
+                        &titles,
+                    )?
+                } else {
+                    Vec::new()
+                };
                 list.last_mut()
                     .expect("a topic precedes its subtopic")
                     .subtopics
@@ -2085,8 +2188,46 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
                             row.get_value(10).map_err(upstream)?,
                             "subtopic.order",
                         )?,
+                        question_count: None,
                         objectives,
+                        lesson_refs: subtopic_refs,
                     });
+            }
+        }
+
+        // Question counts for the counts variant: one grouped pass over the
+        // questions table, keyed by owning exam, subject, and subtopic tag.
+        // Frozen into the snapshot at build time, like the lesson refs.
+        if question_counts {
+            let mut counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut rows = conn
+                .query(
+                    "SELECT exam,subject,subtopic_id,COUNT(*) FROM questions WHERE subtopic_id IS NOT NULL GROUP BY exam,subject,subtopic_id",
+                    (),
+                )
+                .await
+                .map_err(upstream)?;
+            while let Some(row) = rows.next().await.map_err(upstream)? {
+                let exam: String = row.get(0).map_err(upstream)?;
+                let subject: String = row.get(1).map_err(upstream)?;
+                let tagged: String = row.get(2).map_err(upstream)?;
+                let total: i64 = row.get(3).map_err(upstream)?;
+                counts.insert(format!("{exam}|{subject}|{tagged}"), total as usize);
+            }
+            for ((exam, subject), topics) in &mut trees {
+                for topic in topics {
+                    let mut topic_total = 0usize;
+                    for subtopic in &mut topic.subtopics {
+                        let n = counts
+                            .get(&format!("{exam}|{subject}|{}", subtopic.slug))
+                            .copied()
+                            .unwrap_or(0);
+                        subtopic.question_count = Some(n);
+                        topic_total += n;
+                    }
+                    topic.question_count = Some(topic_total);
+                }
             }
         }
 
@@ -2098,6 +2239,44 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
             exam.subjects = subjects
                 .into_iter()
                 .map(|mut subject| {
+                    if question_counts {
+                        // The summary describes the tree this subject
+                        // resolves to: its own rows, or the owner's tree for
+                        // a borrowed syllabus, counted under the owner.
+                        let (source_exam, source_subject) = match (
+                            subject.syllabus_exam.clone(),
+                            subject.syllabus_subject.clone(),
+                        ) {
+                            (Some(owner_exam), Some(owner_subject)) => {
+                                (owner_exam, owner_subject)
+                            }
+                            _ => (code.clone(), subject.slug.clone()),
+                        };
+                        let mut summary = core::models::SyllabusSummary {
+                            topics: 0,
+                            topics_with_questions: 0,
+                            subtopics: 0,
+                            subtopics_with_questions: 0,
+                            questions: 0,
+                        };
+                        if let Some(tree) = trees.get(&(source_exam, source_subject)) {
+                            summary.topics = tree.len();
+                            for topic in tree {
+                                let topic_total = topic.question_count.unwrap_or(0);
+                                if topic_total > 0 {
+                                    summary.topics_with_questions += 1;
+                                }
+                                summary.questions += topic_total;
+                                for subtopic in &topic.subtopics {
+                                    summary.subtopics += 1;
+                                    if subtopic.question_count.unwrap_or(0) > 0 {
+                                        summary.subtopics_with_questions += 1;
+                                    }
+                                }
+                            }
+                        }
+                        subject.summary = Some(summary);
+                    }
                     if !pointed.contains(&(code.clone(), subject.slug.clone())) {
                         subject.topics = trees
                             .remove(&(code.clone(), subject.slug.clone()))
@@ -2112,15 +2291,19 @@ async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
             revision: String::new(),
             exams,
         })
+        }
     })
     .await
 }
 
-/// The prebuilt catalog answer, cached against the bank version. The first
-/// caller pays the three scans and one serialisation; every later caller gets
-/// the same bytes and strong ETag for a refcount bump.
+/// The prebuilt catalog answer for one variant, cached against the bank
+/// version. The first caller for a variant pays the scans and one
+/// serialisation; every later caller gets the same bytes and strong ETag for
+/// a refcount bump. The two variants never answer for each other.
 pub async fn catalog_artifact(
     s: &DbState,
+    lesson_refs: bool,
+    question_counts: bool,
 ) -> Result<std::sync::Arc<crate::state::CatalogArtifact>, AppError> {
     use sha2::Digest as _;
 
@@ -2129,13 +2312,16 @@ pub async fn catalog_artifact(
         .read()
         .map(|v| v.clone())
         .unwrap_or_else(|_| format!("v{}", super::schema::CONTRACT_VERSION));
-    if let Some(cached) = s.catalog_cache.read().await.as_ref() {
-        if cached.version == version {
-            return Ok(std::sync::Arc::clone(cached));
+    {
+        let cache = s.catalog_cache.read().await;
+        if let Some(cached) = cache.variants.get(&(lesson_refs, question_counts)) {
+            if cached.version == version {
+                return Ok(std::sync::Arc::clone(cached));
+            }
         }
     }
 
-    let mut catalog = build_catalog(s).await?;
+    let mut catalog = build_catalog(s, lesson_refs, question_counts).await?;
     catalog.revision = version.clone();
     let body = serde_json::to_vec(&catalog)
         .map_err(|e| AppError::Internal(format!("catalog serialise: {e}")))?;
@@ -2150,6 +2336,8 @@ pub async fn catalog_artifact(
         etag,
         body: axum::body::Bytes::from(body),
         catalog: std::sync::Arc::new(catalog),
+        lesson_refs,
+        question_counts,
     });
 
     // A sync may have advanced the version while we were assembling. Only
@@ -2160,7 +2348,10 @@ pub async fn catalog_artifact(
         .map(|v| v.clone())
         .unwrap_or_else(|_| format!("v{}", super::schema::CONTRACT_VERSION));
     if current == version {
-        *s.catalog_cache.write().await = Some(std::sync::Arc::clone(&artifact));
+        s.catalog_cache.write().await.variants.insert(
+            (lesson_refs, question_counts),
+            std::sync::Arc::clone(&artifact),
+        );
     }
     Ok(artifact)
 }
@@ -3011,12 +3202,18 @@ mod tests {
         assert_eq!(t.order, 3);
         assert_eq!(t.weight, 15);
         assert_eq!(t.objectives, vec!["solve".to_string()]);
+        assert!(t.subtopics.is_empty(), "algebra states no subtopics");
         let g = get_topic(&s, "JAMB", "mathematics", "geometry")
             .await
             .expect("get geometry")
             .expect("present");
         assert_eq!(g.weight, 0);
         assert!(g.objectives.is_empty());
+        assert_eq!(g.subtopics.len(), 1);
+        assert_eq!(g.subtopics[0].slug, "geometry-basics");
+        assert_eq!(g.subtopics[0].question_count, 0);
+        assert_eq!(g.question_count, 0);
+        assert_eq!(g.subtopics[0].countries, g.countries);
         let missing = get_topic(&s, "JAMB", "mathematics", "nope")
             .await
             .expect("query succeeds");

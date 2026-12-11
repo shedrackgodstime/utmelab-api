@@ -386,7 +386,7 @@ mod tests {
                 .as_array()
                 .expect("templates")
                 .len(),
-            17
+            16
         );
     }
 

@@ -246,6 +246,53 @@ pub struct Coverage {
     pub summary: SyllabusSummary,
 }
 
+/// One subject offering with its whole syllabus tree and live counts. The
+/// subject fields ride flat, as the subject endpoint has always served them,
+/// and `topics` carries the tree: a caller who asked for this subject gets
+/// its topics, subtopics, and question counts in the same answer, with no
+/// follow-up request to a separate syllabus surface.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct SubjectDetail {
+    #[serde(flatten)]
+    pub subject: Subject,
+    pub topics: Vec<SubjectTopic>,
+    pub summary: SyllabusSummary,
+}
+
+/// One topic in a subject detail tree. The parent keys are the wrapping
+/// subject, so a topic repeats neither subject nor exam.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct SubjectTopic {
+    pub slug: String,
+    pub name: String,
+    pub order: u32,
+    pub weight: u32,
+    /// Questions attributed to this topic's subtopics.
+    pub question_count: usize,
+    pub objectives: Vec<String>,
+    /// Countries this topic belongs to. Empty means every member country.
+    pub countries: Vec<String>,
+    pub subtopics: Vec<SubjectSubtopic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lesson_refs: Vec<ContentReference>,
+}
+
+/// One subtopic in a subject detail tree, with the parent topic's country
+/// scope inherited rather than restated from a row of its own.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct SubjectSubtopic {
+    pub slug: String,
+    pub name: String,
+    pub order: u32,
+    /// Questions attributed to this subtopic.
+    pub question_count: usize,
+    pub objectives: Vec<String>,
+    /// Inherited from the parent topic.
+    pub countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lesson_refs: Vec<ContentReference>,
+}
+
 /// The whole static curriculum, one call: every exam, its subjects, and each
 /// subject's syllabus tree. `revision` is the replica's bank version, so a
 /// client can compare rather than diff.
@@ -306,6 +353,10 @@ pub struct CatalogSubject {
     /// The syllabus tree. Absent when it is borrowed or empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<CatalogTopic>,
+    /// Count totals over this subject's tree, borrowed trees included.
+    /// Present only in the question-counts variant of the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<SyllabusSummary>,
 }
 
 /// One topic in a subject's syllabus. The parent keys are the nesting, and a
@@ -318,6 +369,10 @@ pub struct CatalogTopic {
     pub order: u32,
     /// Marks the board gives this topic. Zero means "not published".
     pub weight: u32,
+    /// Questions attributed to this topic's subtopics, frozen at snapshot
+    /// time. Present only in the question-counts variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_count: Option<usize>,
     /// Examinable statements attached at topic level. Empty where the board
     /// states none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -327,6 +382,10 @@ pub struct CatalogTopic {
     pub countries: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtopics: Vec<CatalogSubtopic>,
+    /// Published lesson placements. Present only in the lesson-refs
+    /// variant of the catalog, and only where the topic carries any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lesson_refs: Vec<ContentReference>,
 }
 
 /// One leaf under a topic. It carries no country scope: that is the topic's.
@@ -336,9 +395,17 @@ pub struct CatalogSubtopic {
     pub name: String,
     /// Canonical position within the topic.
     pub order: u32,
+    /// Questions attributed to this subtopic, frozen at snapshot time.
+    /// Present only in the question-counts variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_count: Option<usize>,
     /// Leaf-level objectives where the bank states them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objectives: Vec<String>,
+    /// Published lesson placements. Present only in the lesson-refs
+    /// variant of the catalog, and only where the subtopic carries any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lesson_refs: Vec<ContentReference>,
 }
 
 /// One novel quiz row as served. `novel_id` is stamped by the caller.

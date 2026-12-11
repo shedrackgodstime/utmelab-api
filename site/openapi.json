@@ -105,6 +105,32 @@
         ],
         "summary": "The whole static curriculum in one snapshot, with a strong ETag.",
         "operationId": "getCatalog",
+        "parameters": [
+          {
+            "name": "include_lesson_refs",
+            "in": "query",
+            "description": "Carry published lesson placements on topics and subtopics. The\nbatch variant: one call returns the tree and its lesson refs, so\nno follow-up detail calls are needed for placements.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "include_question_counts",
+            "in": "query",
+            "description": "Carry per-node question counts and per-subject summaries, frozen\nat snapshot time. Independent of the lesson refs option.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1660,91 +1686,6 @@
         ]
       }
     },
-    "/api/v1/public/syllabus/{exam}/{slug}": {
-      "get": {
-        "tags": [
-          "public"
-        ],
-        "summary": "A subject's syllabus tree with live counts. No key required.",
-        "operationId": "publicSyllabus",
-        "parameters": [
-          {
-            "name": "exam",
-            "in": "path",
-            "description": "Exam code, e.g. `JAMB`.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "slug",
-            "in": "path",
-            "description": "Subject slug, e.g. `physics`.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "country",
-            "in": "query",
-            "description": "Country code filter, e.g. `GH`. Absent is the full honest tree.",
-            "required": false,
-            "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Syllabus"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such subject in this exam",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "The caller has exceeded the applicable rate limit.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The API is temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {}
-        ]
-      }
-    },
     "/api/v1/questions": {
       "get": {
         "tags": [
@@ -2384,7 +2325,7 @@
         "tags": [
           "catalog"
         ],
-        "summary": "One exam's offering of a subject.",
+        "summary": "One exam's offering of a subject, with its topics, subtopics, and question counts.",
         "operationId": "getSubject",
         "parameters": [
           {
@@ -2404,6 +2345,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Country code filter, e.g. `GH`. Absent is the full honest tree.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2411,7 +2364,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Subject"
+                  "$ref": "#/components/schemas/SubjectDetail"
                 }
               }
             }
@@ -2514,108 +2467,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Coverage"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "An API key is missing or invalid.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The API key lacks the required scope.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such subject in this exam",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "The caller has exceeded the applicable rate limit.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The API is temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/subjects/{exam}/{slug}/syllabus": {
-      "get": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "A subject's topic tree with live counts.",
-        "operationId": "getSyllabus",
-        "parameters": [
-          {
-            "name": "exam",
-            "in": "path",
-            "description": "Exam code, e.g. `JAMB`.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "slug",
-            "in": "path",
-            "description": "Subject slug within the exam, e.g. `physics`.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "country",
-            "in": "query",
-            "description": "Country code filter, e.g. `GH`. Absent is the full honest tree.",
-            "required": false,
-            "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Syllabus"
                 }
               }
             }
@@ -3221,7 +3072,7 @@
         "tags": [
           "catalog"
         ],
-        "summary": "One syllabus topic, with its examinable objectives.",
+        "summary": "One syllabus topic, with its subtopics and examinable objectives.",
         "operationId": "getTopic",
         "parameters": [
           {
@@ -3662,6 +3513,17 @@
           "slug": {
             "type": "string"
           },
+          "summary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SyllabusSummary",
+                "description": "Count totals over this subject's tree, borrowed trees included.\nPresent only in the question-counts variant of the catalog."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "syllabus_exam": {
             "type": [
               "string",
@@ -3694,6 +3556,13 @@
           "order"
         ],
         "properties": {
+          "lesson_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentReference"
+            },
+            "description": "Published lesson placements. Present only in the lesson-refs\nvariant of the catalog, and only where the subtopic carries any."
+          },
           "name": {
             "type": "string"
           },
@@ -3708,6 +3577,14 @@
             "type": "integer",
             "format": "int32",
             "description": "Canonical position within the topic.",
+            "minimum": 0
+          },
+          "question_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Questions attributed to this subtopic, frozen at snapshot time.\nPresent only in the question-counts variant.",
             "minimum": 0
           },
           "slug": {
@@ -3732,6 +3609,13 @@
             },
             "description": "Countries this topic belongs to. Empty means every member country."
           },
+          "lesson_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentReference"
+            },
+            "description": "Published lesson placements. Present only in the lesson-refs\nvariant of the catalog, and only where the topic carries any."
+          },
           "name": {
             "type": "string"
           },
@@ -3746,6 +3630,14 @@
             "type": "integer",
             "format": "int32",
             "description": "Canonical position within the subject.",
+            "minimum": 0
+          },
+          "question_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Questions attributed to this topic's subtopics, frozen at snapshot\ntime. Present only in the question-counts variant.",
             "minimum": 0
           },
           "slug": {
@@ -6728,6 +6620,32 @@
           }
         }
       },
+      "SubjectDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Subject"
+          },
+          {
+            "type": "object",
+            "required": [
+              "topics",
+              "summary"
+            ],
+            "properties": {
+              "summary": {
+                "$ref": "#/components/schemas/SyllabusSummary"
+              },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SubjectTopic"
+                }
+              }
+            }
+          }
+        ],
+        "description": "One subject offering with its whole syllabus tree and live counts. The\nsubject fields ride flat, as the subject endpoint has always served them,\nand `topics` carries the tree: a caller who asked for this subject gets\nits topics, subtopics, and question counts in the same answer, with no\nfollow-up request to a separate syllabus surface."
+      },
       "SubjectSlot": {
         "type": "object",
         "description": "One subject's slot in an exam scheme. `questions` is the stated paper\nsize (null where unverified), and `marks_per_question` is stated only\nwhere the bank supports it: both are absences, never zeros.",
@@ -6763,35 +6681,9 @@
           }
         }
       },
-      "Syllabus": {
+      "SubjectSubtopic": {
         "type": "object",
-        "description": "One subject's whole topic tree with live counts.",
-        "required": [
-          "exam",
-          "subject",
-          "topics",
-          "summary"
-        ],
-        "properties": {
-          "exam": {
-            "type": "string"
-          },
-          "subject": {
-            "$ref": "#/components/schemas/Subject"
-          },
-          "summary": {
-            "$ref": "#/components/schemas/SyllabusSummary"
-          },
-          "topics": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SyllabusTopic"
-            }
-          }
-        }
-      },
-      "SyllabusSubtopic": {
-        "type": "object",
+        "description": "One subtopic in a subject detail tree, with the parent topic's country\nscope inherited rather than restated from a row of its own.",
         "required": [
           "slug",
           "name",
@@ -6806,7 +6698,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Inherited from the parent topic. A subtopic carries no scope of its own."
+            "description": "Inherited from the parent topic."
           },
           "lesson_refs": {
             "type": "array",
@@ -6830,6 +6722,7 @@
           },
           "question_count": {
             "type": "integer",
+            "description": "Questions attributed to this subtopic.",
             "minimum": 0
           },
           "slug": {
@@ -6837,42 +6730,9 @@
           }
         }
       },
-      "SyllabusSummary": {
+      "SubjectTopic": {
         "type": "object",
-        "description": "Counts over a subject's syllabus, for progress bars and checklists.",
-        "required": [
-          "topics",
-          "topics_with_questions",
-          "subtopics",
-          "subtopics_with_questions",
-          "questions"
-        ],
-        "properties": {
-          "questions": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "subtopics": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "subtopics_with_questions": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "topics": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "topics_with_questions": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "SyllabusTopic": {
-        "type": "object",
-        "description": "One node of a subject's syllabus as served: what you must be able to do\n(objectives) beside what you can actually practise (`question_count`).\nThe stored form is `core::papers::SyllabusTopic`; this one adds counts.",
+        "description": "One topic in a subject detail tree. The parent keys are the wrapping\nsubject, so a topic repeats neither subject nor exam.",
         "required": [
           "slug",
           "name",
@@ -6913,6 +6773,7 @@
           },
           "question_count": {
             "type": "integer",
+            "description": "Questions attributed to this topic's subtopics.",
             "minimum": 0
           },
           "slug": {
@@ -6921,12 +6782,94 @@
           "subtopics": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/SyllabusSubtopic"
+              "$ref": "#/components/schemas/SubjectSubtopic"
             }
           },
           "weight": {
             "type": "integer",
             "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "Subtopic": {
+        "type": "object",
+        "description": "One subtopic under a topic, as topic detail serves it. Country scope is\ninherited from the parent topic: a subtopic row carries no scope of its\nown, so the field repeats the topic's rather than restating a row field.",
+        "required": [
+          "slug",
+          "name",
+          "order",
+          "question_count",
+          "objectives",
+          "countries"
+        ],
+        "properties": {
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Inherited from the parent topic."
+          },
+          "lesson_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentReference"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "objectives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "question_count": {
+            "type": "integer",
+            "description": "Questions attributed to this subtopic.",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "SyllabusSummary": {
+        "type": "object",
+        "description": "Counts over a subject's syllabus, for progress bars and checklists.",
+        "required": [
+          "topics",
+          "topics_with_questions",
+          "subtopics",
+          "subtopics_with_questions",
+          "questions"
+        ],
+        "properties": {
+          "questions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "subtopics": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "subtopics_with_questions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "topics": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "topics_with_questions": {
+            "type": "integer",
             "minimum": 0
           }
         }
@@ -7201,7 +7144,7 @@
       },
       "Topic": {
         "type": "object",
-        "description": "A topic within one exam's syllabus.",
+        "description": "A topic within one exam's syllabus, with its subtopics. The detail\nsurface serves the whole node: a caller who asked for this topic gets\nits children in the same answer, not a bare row and a second request.",
         "required": [
           "slug",
           "subject",
@@ -7209,9 +7152,19 @@
           "name",
           "order",
           "weight",
-          "objectives"
+          "question_count",
+          "objectives",
+          "countries",
+          "subtopics"
         ],
         "properties": {
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Countries this topic belongs to. Empty means every member country."
+          },
           "exam": {
             "type": "string"
           },
@@ -7236,11 +7189,22 @@
             "format": "int32",
             "minimum": 0
           },
+          "question_count": {
+            "type": "integer",
+            "description": "Questions attributed to this topic's subtopics. Zero where the bank\nholds none yet: absence of practice, stated plainly.",
+            "minimum": 0
+          },
           "slug": {
             "type": "string"
           },
           "subject": {
             "type": "string"
+          },
+          "subtopics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Subtopic"
+            }
           },
           "weight": {
             "type": "integer",

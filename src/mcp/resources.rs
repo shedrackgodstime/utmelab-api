@@ -44,7 +44,7 @@ pub fn list() -> Vec<Resource> {
         res(
             "catalog",
             "Catalog",
-            "The whole static curriculum in one snapshot: exams, subjects, topics, subtopics.",
+            "The whole static curriculum in one snapshot: exams, subjects, topics, subtopics. `include_lesson_refs=true` adds published lesson placements, `include_question_counts=true` adds counts and summaries.",
         ),
         res("exams", "Exams", "Every exam the bank holds."),
         res(
@@ -98,12 +98,7 @@ pub fn templates() -> Vec<ResourceTemplate> {
         tmpl(
             "subjects/{exam}/{slug}",
             "Subject",
-            "One subject offering within an exam.",
-        ),
-        tmpl(
-            "subjects/{exam}/{slug}/syllabus",
-            "Syllabus",
-            "A subject's topic tree with live counts. `country` filters it.",
+            "One subject offering within an exam, with its topics, subtopics, and question counts. `country` filters it.",
         ),
         tmpl(
             "subjects/{exam}/{slug}/coverage",
@@ -113,7 +108,7 @@ pub fn templates() -> Vec<ResourceTemplate> {
         tmpl(
             "topics/{exam}/{subject}/{slug}",
             "Topic",
-            "One syllabus topic.",
+            "One syllabus topic, with its subtopics.",
         ),
         tmpl(
             "blueprints/{exam}/{subject}",
@@ -203,7 +198,9 @@ pub async fn read(db: &DbState, auth: &Auth, uri: &str) -> Result<serde_json::Va
     match seg.as_slice() {
         ["catalog"] => {
             auth.require(SCOPE_READ_CATALOG)?;
-            let artifact = store::catalog::catalog_artifact(db).await?;
+            let with_refs = opt(&query, "include_lesson_refs").is_some_and(|v| v == "true");
+            let with_counts = opt(&query, "include_question_counts").is_some_and(|v| v == "true");
+            let artifact = store::catalog::catalog_artifact(db, with_refs, with_counts).await?;
             serde_json::to_value(artifact.catalog.as_ref())
                 .map_err(|e| AppError::Internal(e.to_string()))
         }
@@ -227,11 +224,6 @@ pub async fn read(db: &DbState, auth: &Auth, uri: &str) -> Result<serde_json::Va
             }),
         )),
         ["subjects", exam, slug] => read!(subjects::subject(
-            State(db.clone()),
-            AuthedKey(auth.clone()),
-            Path((exam.to_string(), slug.to_string())),
-        )),
-        ["subjects", exam, slug, "syllabus"] => read!(subjects::syllabus(
             State(db.clone()),
             AuthedKey(auth.clone()),
             Path((exam.to_string(), slug.to_string())),

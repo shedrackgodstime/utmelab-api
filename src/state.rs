@@ -141,16 +141,27 @@ pub type PublicDiscoveryCache =
 /// The prebuilt `/v1/catalog` answer. The tree is static per bank version, so
 /// the bytes and their strong ETag are computed once and reused. `catalog` is
 /// kept beside the bytes so the MCP mirror can read the typed shape without
-/// serialising and parsing it again.
+/// serialising and parsing it again. `lesson_refs` and `question_counts`
+/// mark the batch variants: placements and counts frozen at snapshot time.
 #[derive(Debug)]
 pub struct CatalogArtifact {
     pub version: String,
     pub etag: axum::http::HeaderValue,
     pub body: axum::body::Bytes,
     pub catalog: Arc<crate::core::models::Catalog>,
+    pub lesson_refs: bool,
+    pub question_counts: bool,
 }
 
-pub type CatalogCache = Arc<RwLock<Option<Arc<CatalogArtifact>>>>;
+/// The cached catalog variants per bank version, keyed by
+/// `(lesson_refs, question_counts)`. Each variant carries its own bytes and
+/// ETag, so a conditional request against one never answers from another.
+#[derive(Default)]
+pub struct CatalogCacheValue {
+    pub variants: std::collections::HashMap<(bool, bool), Arc<CatalogArtifact>>,
+}
+
+pub type CatalogCache = Arc<RwLock<CatalogCacheValue>>;
 
 /// One-entry cache for the small metadata bundle needed before selecting a
 /// paper. Question rows and verification results never enter this cache.
@@ -243,7 +254,7 @@ impl DbState {
                 crate::store::schema::CONTRACT_VERSION
             ))),
             discovery_cache: Arc::new(RwLock::new(None)),
-            catalog_cache: Arc::new(RwLock::new(None)),
+            catalog_cache: Arc::new(RwLock::new(crate::state::CatalogCacheValue::default())),
             paper_metadata_cache: Arc::new(RwLock::new(None)),
             media_base_url: Arc::from(crate::config::DEFAULT_MEDIA_BASE_URL),
         }

@@ -17,7 +17,7 @@ use crate::{
     path = "/api/v1/topics/{exam}/{subject}/{slug}",
     tag = "catalog",
     operation_id = "getTopic",
-    summary = "One syllabus topic, with its examinable objectives.",
+    summary = "One syllabus topic, with its subtopics and examinable objectives.",
     params(
         ("exam" = String, Path, description = "Exam code, e.g. `JAMB`."),
         ("subject" = String, Path, description = "Subject slug, e.g. `physics`."),
@@ -56,19 +56,31 @@ mod tests {
         let db = replica().await;
         let conn = connect(&db).await;
         api_schema(&conn).await;
-        bank_schema(&conn, &["topics"]).await;
+        bank_schema(&conn, &["topics", "subtopics", "questions"]).await;
         conn.execute(
-            "INSERT INTO topics VALUES ('mechanics','physics','JAMB','Mechanics',1,0,'[\"state newton laws\"]','[]','[]')",
+            "INSERT INTO topics VALUES ('mechanics','physics','JAMB','Mechanics',1,0,'[\"state newton laws\"]','[\"NG\"]','[]')",
             (),
         )
         .await
         .expect("insert topic");
+        conn.execute(
+            "INSERT INTO subtopics VALUES ('newton','mechanics','Newton laws',1,'[\"state force\"]','[]')",
+            (),
+        )
+        .await
+        .expect("insert subtopic");
+        conn.execute(
+            "INSERT INTO questions VALUES ('q1','JAMB','physics',2025,'past_paper','What is force?','[]','[{\"id\":\"a\",\"text\":{\"text\":\"mass x accel\",\"inline\":[]}}]','a','newton',NULL,NULL,NULL,1.0,2,'h1')",
+            (),
+        )
+        .await
+        .expect("insert question");
         issue_key(&conn, "reader.secret", "commercial", "read:catalog", false).await;
         crate::routes::router(state(db), &crate::config::Config::default())
     }
 
-    /// The topic resolves by its full key and its objectives decode; a slug the
-    /// exam does not hold is 404.
+    /// The topic resolves by its full key, carries its subtopics and country
+    /// scope in the same answer, and a slug the exam does not hold is 404.
     #[tokio::test]
     async fn topic_read_is_keyed_and_404s_when_absent() {
         let app = seeded_app().await;
@@ -99,7 +111,20 @@ mod tests {
         assert_eq!(v["subject"], "physics");
         assert_eq!(v["order"], 1);
         assert_eq!(v["weight"], 0);
+        assert_eq!(
+            v["question_count"], 1,
+            "the topic count rolls up its subtopic"
+        );
         assert_eq!(v["objectives"][0], "state newton laws");
+        assert_eq!(v["countries"][0], "NG");
+        assert_eq!(v["subtopics"].as_array().expect("subtopics").len(), 1);
+        assert_eq!(v["subtopics"][0]["slug"], "newton");
+        assert_eq!(v["subtopics"][0]["question_count"], 1);
+        assert_eq!(v["subtopics"][0]["objectives"][0], "state force");
+        assert_eq!(
+            v["subtopics"][0]["countries"][0], "NG",
+            "a subtopic inherits its topic's country scope"
+        );
 
         assert_eq!(
             call(

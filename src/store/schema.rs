@@ -51,7 +51,7 @@ pub(crate) const INDEXES: &[&str] = &[
 /// by [`ensure_schema`] instead of being part of the test fixture's API-only
 /// schema.
 pub(crate) const OPTIONAL_INDEXES: &[(&str, &str)] = &[
-    // Read paths used by the Content API syllabus endpoint. These tables are
+    // Read paths used by the subject detail and coverage surfaces. These tables are
     // pipeline-owned; the API only adds indexes for the queries it serves.
     (
         "questions",

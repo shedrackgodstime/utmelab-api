@@ -422,11 +422,6 @@ mod tests {
         ),
         (
             "GET",
-            "/api/v1/subjects/{exam}/{slug}/syllabus",
-            "/api/v1/subjects/JAMB/physics/syllabus",
-        ),
-        (
-            "GET",
             "/api/v1/subjects/{exam}/{slug}/coverage",
             "/api/v1/subjects/JAMB/physics/coverage",
         ),
@@ -510,11 +505,6 @@ mod tests {
     const PUBLIC_ROUTES: &[(&str, &str, &str)] = &[
         ("GET", "/api/v1/public/summary", "/api/v1/public/summary"),
         ("GET", "/api/v1/public/exams", "/api/v1/public/exams"),
-        (
-            "GET",
-            "/api/v1/public/syllabus/{exam}/{slug}",
-            "/api/v1/public/syllabus/JAMB/use-of-english",
-        ),
     ];
 
     /// The MCP surface is gated endpoints, one per capability set. Its tools

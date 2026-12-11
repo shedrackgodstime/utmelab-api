@@ -894,7 +894,7 @@ async fn converge(
                     .apply(SyncEvent::ContractVerified { at: unix_now() });
                 update_bank_version(probe, policy).await;
                 *probe.discovery_cache.write().await = None;
-                *probe.catalog_cache.write().await = None;
+                *probe.catalog_cache.write().await = crate::state::CatalogCacheValue::default();
                 *probe.paper_metadata_cache.write().await = None;
                 return true;
             }
@@ -1083,7 +1083,9 @@ fn staged_probe(probe: &DbState, db: SyncDb, cfg: &Config, policy: &SyncPolicy) 
         limiter: std::sync::Arc::clone(&probe.limiter),
         bank_version: std::sync::Arc::new(std::sync::RwLock::new(version)),
         discovery_cache: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
-        catalog_cache: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
+        catalog_cache: std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::state::CatalogCacheValue::default(),
+        )),
         paper_metadata_cache: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         media_base_url: std::sync::Arc::clone(&probe.media_base_url),
     }
@@ -1245,7 +1247,7 @@ async fn staged_resync(probe: &DbState, cfg: &Config, policy: &SyncPolicy, epoch
         *stored = version;
     }
     *probe.discovery_cache.write().await = None;
-    *probe.catalog_cache.write().await = None;
+    *probe.catalog_cache.write().await = crate::state::CatalogCacheValue::default();
     *probe.paper_metadata_cache.write().await = None;
     let now = unix_now();
     probe.sync.clear_pending_for_rebuild(now);

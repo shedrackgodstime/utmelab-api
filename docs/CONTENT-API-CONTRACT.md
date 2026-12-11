@@ -122,6 +122,12 @@ one-based position in the parent's ordered reference array.
 different offering. A subject that uses its own syllabus omits both, including
 when the stored row names itself.
 
+`GET /api/v1/subjects/{exam}/{subject}` returns the offering with its topics,
+their subtopics, per-node question counts, and a summary in the same answer.
+A borrowed syllabus resolves to the owner's tree there. The optional
+`country` filter scopes topics and counts together. The subject list at
+`GET /api/v1/exams/{exam}/subjects` stays lean and carries no topics.
+
 ### Syllabus
 
 ```json
@@ -147,13 +153,21 @@ when the stored row names itself.
 `weight: null` means no verified syllabus weight is available; it does not
 mean zero.
 
+There is no syllabus table and no syllabus endpoint. A syllabus is a tree
+assembled at read time from the `topics` and `subtopics` rows, with question
+counts from the `questions` rows. It rides on the endpoints that name its
+owners: subject detail carries the whole tree with counts and summary, and
+`GET /api/v1/topics/{exam}/{subject}/{topic_slug}` returns one topic with its
+countries, subtopics, per-node counts, and lesson refs. Coverage remains as
+the counts-only shortcut for progress bars.
+
 The topic is exam-owned. Its `lesson_refs` connect the syllabus topic to
 exam-neutral lessons. One topic may reference many lessons, and one lesson may
 be referenced by topics from many exams. The relationship lives on the topic
 or subtopic row. Lessons carry no exam identity.
 
-The syllabus response may retain `subtopics` when the source
-syllabus has them. It carries only the fields in this contract. Note content
+The subject and topic detail responses retain `subtopics` when the source
+syllabus has them. They carry only the fields in this contract. Note content
 lives in lessons and is reached through `lesson_refs`. Subtopics may also carry
 `lesson_refs` when a lesson is placed more precisely than the parent topic.
 `question_count` and `summary` counts may remain as catalogue metadata, but
@@ -162,7 +176,7 @@ they do not represent learner progress.
 ### Catalog snapshot
 
 `GET /api/v1/catalog` returns the whole static curriculum in one answer. It is
-the union of the exam, subject, syllabus, and topic responses, nested once:
+the union of the exam, subject detail, and topic shapes, nested once:
 
 ```text
 exam -> subjects -> topics -> subtopics
@@ -175,9 +189,20 @@ collections (`exams`, and each exam's `subjects`) are always present, even when
 empty. `revision` is the replica bank version and changes only when the bank
 does.
 
-The snapshot excludes questions, live counts (`question_count`, `summary`),
-lesson bodies, and `lesson_refs`. Lessons are separate content with their own
-lifecycle.
+The snapshot excludes question rows and lesson bodies. Two batch options
+extend it, each frozen at snapshot time and cached as its own variant with
+its own ETag:
+
+- `?include_lesson_refs=true` adds published lesson placements on the
+  topics and subtopics that carry them, titles stamped from the lessons
+  table and drafts filtered out.
+- `?include_question_counts=true` adds a `question_count` on every topic
+  and subtopic and a `summary` on every subject. A borrowed subject's
+  summary counts under its syllabus owner, matching subject detail.
+
+Lessons themselves remain separate content with their own lifecycle,
+reached through the refs. Without either option, counts and refs stay off
+the snapshot, so a question edit alone never changes its bytes.
 
 When a subject borrows another offering's syllabus, its `syllabus_exam` and
 `syllabus_subject` fields name the owner and its `topics` is absent. The owner
@@ -187,8 +212,8 @@ of receiving a second copy of the tree.
 A subject whose stored mapping names itself, or names only half a pair, is
 treated as having no mapping. The mapping fields are omitted and its own
 syllabus is served. A complete pointer is reported as stored. If its owner is
-absent from the snapshot, the subject carries no topics, matching the empty tree
-the syllabus endpoint serves for a missing owner.
+absent from the snapshot, the subject carries no topics, matching the empty
+tree subject detail serves for a missing owner.
 
 The response carries a strong `ETag` over the exact bytes. The route caches the
 built snapshot per bank version, so a matching `If-None-Match` returns `304`
@@ -357,7 +382,7 @@ filters for independent practice.
 ```text
 GET /api/v1/exams
 GET /api/v1/exams/{exam}/subjects
-GET /api/v1/subjects/{exam}/{subject}/syllabus
+GET /api/v1/subjects/{exam}/{subject}
 GET /api/v1/topics/{exam}/{subject}/{topic_slug}
 
 GET /api/v1/lessons/{lesson_id}

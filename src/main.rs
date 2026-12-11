@@ -107,7 +107,9 @@ async fn run(cfg: Config) {
             utmelab_api::store::schema::CONTRACT_VERSION
         ))),
         discovery_cache: Arc::new(tokio::sync::RwLock::new(None)),
-        catalog_cache: Arc::new(tokio::sync::RwLock::new(None)),
+        catalog_cache: Arc::new(tokio::sync::RwLock::new(
+            utmelab_api::state::CatalogCacheValue::default(),
+        )),
         paper_metadata_cache: Arc::new(tokio::sync::RwLock::new(None)),
         media_base_url: Arc::from(cfg.media_base_url.as_str()),
     };

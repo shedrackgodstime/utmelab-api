@@ -38,19 +38,67 @@ pub async fn by_exam(
     Ok(Json(store::catalog::list_subjects(&s, &exam).await?))
 }
 
-/// One subject offering within an exam.
+/// Assemble one subject offering with its syllabus tree and counts. A
+/// subject the exam never had is 404. Borrowed syllabi resolve to the
+/// owner's tree. This is the one answer for a subject: identity, topics,
+/// subtopics, per-node question counts, and the summary, with lesson refs
+/// attached. The country filter scopes topics and counts together, the
+/// same rule the old syllabus surface applied.
+pub async fn build_subject_detail(
+    s: &DbState,
+    exam: &str,
+    slug: &str,
+    country: Option<&str>,
+) -> Result<core::models::SubjectDetail, AppError> {
+    let syllabus = build_syllabus(s, exam, slug, country).await?;
+    let topics = syllabus
+        .topics
+        .into_iter()
+        .map(|topic| core::models::SubjectTopic {
+            slug: topic.slug,
+            name: topic.name,
+            order: topic.order,
+            weight: topic.weight,
+            question_count: topic.question_count,
+            objectives: topic.objectives,
+            countries: topic.countries,
+            subtopics: topic
+                .subtopics
+                .into_iter()
+                .map(|subtopic| core::models::SubjectSubtopic {
+                    slug: subtopic.slug,
+                    name: subtopic.name,
+                    order: subtopic.order,
+                    question_count: subtopic.question_count,
+                    objectives: subtopic.objectives,
+                    countries: subtopic.countries,
+                    lesson_refs: subtopic.lesson_refs,
+                })
+                .collect(),
+            lesson_refs: topic.lesson_refs,
+        })
+        .collect();
+    Ok(core::models::SubjectDetail {
+        subject: syllabus.subject,
+        topics,
+        summary: syllabus.summary,
+    })
+}
+
+/// One subject offering within an exam, with its topics, counts, and summary.
 #[utoipa::path(
     get,
     path = "/api/v1/subjects/{exam}/{slug}",
     tag = "catalog",
     operation_id = "getSubject",
-    summary = "One exam's offering of a subject.",
+    summary = "One exam's offering of a subject, with its topics, subtopics, and question counts.",
     params(
         ("exam" = String, Path, description = "Exam code, e.g. `JAMB`."),
         ("slug" = String, Path, description = "Subject slug within the exam, e.g. `physics`."),
+        SyllabusQuery,
     ),
     responses(
-        (status = 200, body = core::models::Subject),
+        (status = 200, body = core::models::SubjectDetail),
         (status = 404, description = "No such subject in this exam", body = core::models::ErrorResponse),
         core::models::ApiErrorResponses,
     ),
@@ -59,12 +107,12 @@ pub async fn subject(
     State(s): State<DbState>,
     AuthedKey(auth): AuthedKey,
     Path((exam, slug)): Path<(String, String)>,
-) -> Result<Json<core::models::Subject>, AppError> {
+    Query(f): Query<SyllabusQuery>,
+) -> Result<Json<core::models::SubjectDetail>, AppError> {
     auth.require(SCOPE_READ_CATALOG)?;
-    store::catalog::get_subject(&s, &exam, &slug)
-        .await?
-        .map(Json)
-        .ok_or(AppError::NotFound)
+    Ok(Json(
+        build_subject_detail(&s, &exam, &slug, f.country.as_deref()).await?,
+    ))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -73,8 +121,9 @@ pub struct SyllabusQuery {
     pub country: Option<String>,
 }
 
-/// Assemble one subject's tree. A subject the exam never had is 404, not an
-/// empty tree. Shared across internal and public syllabus routes.
+/// Assemble one subject's tree with counts and refs. A subject the exam
+/// never had is 404, not an empty tree. Internal assembly shared by the
+/// subject detail and coverage surfaces.
 /// Resolves syllabus_exam/syllabus_subject mapping (e.g., NECO -> WAEC).
 pub async fn build_syllabus(
     s: &DbState,
@@ -122,36 +171,6 @@ pub async fn build_syllabus(
     Ok(syllabus)
 }
 
-/// The whole topic tree with live counts.
-#[utoipa::path(
-    get,
-    path = "/api/v1/subjects/{exam}/{slug}/syllabus",
-    tag = "catalog",
-    operation_id = "getSyllabus",
-    summary = "A subject's topic tree with live counts.",
-    params(
-        ("exam" = String, Path, description = "Exam code, e.g. `JAMB`."),
-        ("slug" = String, Path, description = "Subject slug within the exam, e.g. `physics`."),
-        SyllabusQuery,
-    ),
-    responses(
-        (status = 200, body = core::models::Syllabus),
-        (status = 404, description = "No such subject in this exam", body = core::models::ErrorResponse),
-        core::models::ApiErrorResponses,
-    ),
-)]
-pub async fn syllabus(
-    State(s): State<DbState>,
-    AuthedKey(auth): AuthedKey,
-    Path((exam, slug)): Path<(String, String)>,
-    Query(f): Query<SyllabusQuery>,
-) -> Result<Json<core::models::Syllabus>, AppError> {
-    auth.require(SCOPE_READ_CATALOG)?;
-    Ok(Json(
-        build_syllabus(&s, &exam, &slug, f.country.as_deref()).await?,
-    ))
-}
-
 /// Coverage without the tree: counts only, for progress bars and checklists.
 #[utoipa::path(
     get,
@@ -189,7 +208,6 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/exams/{exam}/subjects", get(by_exam))
         .route("/v1/subjects/{exam}/{slug}", get(subject))
-        .route("/v1/subjects/{exam}/{slug}/syllabus", get(syllabus))
         .route("/v1/subjects/{exam}/{slug}/coverage", get(coverage))
         .with_state(state)
 }
@@ -300,6 +318,15 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v["slug"], "physics");
         assert_eq!(v["exam"], "JAMB");
+        // The detail carries the whole tree in the same answer: topics,
+        // subtopics, per-node counts, and the summary.
+        assert_eq!(v["topics"][0]["slug"], "mechanics");
+        assert_eq!(v["topics"][0]["objectives"][0], "state newton laws");
+        assert_eq!(v["topics"][0]["question_count"], 1);
+        assert_eq!(v["topics"][0]["subtopics"][0]["slug"], "newton");
+        assert_eq!(v["topics"][0]["subtopics"][0]["question_count"], 1);
+        assert_eq!(v["summary"]["topics"], 1);
+        assert_eq!(v["summary"]["questions"], 1);
 
         // A subject the exam never had is 404, not an empty body.
         assert_eq!(
@@ -317,18 +344,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn syllabus_carries_the_tree_and_live_counts() {
+    async fn subject_detail_carries_live_counts_and_country_scope() {
         let app = seeded_app().await;
         let (status, v) = call(
             app.clone(),
             "GET",
-            "/api/v1/subjects/JAMB/physics/syllabus",
+            "/api/v1/subjects/JAMB/physics",
             Some("reader.secret"),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(v["subject"]["slug"], "physics");
+        assert_eq!(v["slug"], "physics");
         assert_eq!(v["summary"]["topics"], 1);
         assert_eq!(v["summary"]["questions"], 1);
         assert_eq!(v["topics"][0]["slug"], "mechanics");
@@ -341,7 +368,7 @@ mod tests {
             call(
                 app.clone(),
                 "GET",
-                "/api/v1/subjects/JAMB/physics/syllabus?country=GH",
+                "/api/v1/subjects/JAMB/physics?country=GH",
                 Some("reader.secret"),
                 None
             )
@@ -354,13 +381,27 @@ mod tests {
             call(
                 app.clone(),
                 "GET",
-                "/api/v1/subjects/JAMB/physics/syllabus?country=ng",
+                "/api/v1/subjects/JAMB/physics?country=ng",
                 Some("reader.secret"),
                 None
             )
             .await
             .0,
             StatusCode::OK
+        );
+
+        // There is no separate syllabus surface any more.
+        assert_eq!(
+            call(
+                app.clone(),
+                "GET",
+                "/api/v1/subjects/JAMB/physics/syllabus",
+                Some("reader.secret"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
         );
 
         // Coverage is the same counts without the tree.

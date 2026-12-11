@@ -49,7 +49,6 @@ measure() {
 curl --fail --silent --show-error "$BASE_URL/ready" >/dev/null
 measure public-summary GET /api/v1/public/summary no
 measure public-exams GET /api/v1/public/exams no
-measure public-syllabus GET /api/v1/public/syllabus/JAMB/use-of-english no
 measure question-sample GET '/api/v1/questions/sample?exam=JAMB&subject=use-of-english&count=15&seed=42' yes
 measure question-page GET '/api/v1/questions?exam=JAMB&subject=use-of-english&page=1&per_page=50' yes
 measure paper-readiness GET '/api/v1/exams/JAMB/papers?country=NG' yes
