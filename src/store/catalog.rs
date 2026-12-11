@@ -1810,9 +1810,28 @@ pub async fn target_exists(
 /// else fails loudly: a boolean column holding a 2 is corruption, not a
 /// false.
 fn map_subject(row: &turso::Row) -> Result<core::models::Subject, AppError> {
+    let slug: String = row.get(0).map_err(upstream)?;
+    let exam: String = row.get(1).map_err(upstream)?;
+    let raw_exam: Option<String> = row.get(7).map_err(upstream)?;
+    let raw_subject: Option<String> = row.get(8).map_err(upstream)?;
+    // A mapping is meaningful only as a complete pair naming a different
+    // offering. The syllabus resolver already treats anything else as "use my
+    // own syllabus", so the response must not show half a pair or a board
+    // pointing at itself.
+    let (syllabus_exam, syllabus_subject) = match (
+        raw_exam.filter(|s| !s.is_empty()),
+        raw_subject.filter(|s| !s.is_empty()),
+    ) {
+        (Some(owner_exam), Some(owner_subject))
+            if (owner_exam.as_str(), owner_subject.as_str()) != (exam.as_str(), slug.as_str()) =>
+        {
+            (Some(owner_exam), Some(owner_subject))
+        }
+        _ => (None, None),
+    };
     Ok(core::models::Subject {
-        slug: row.get(0).map_err(upstream)?,
-        exam: row.get(1).map_err(upstream)?,
+        slug,
+        exam,
         name: row.get(2).map_err(upstream)?,
         order: req_int(row.get_value(3).map_err(upstream)?, "subject.order")?,
         is_compulsory: req_bool(row.get_value(4).map_err(upstream)?, "subject.is_compulsory")?,
@@ -1824,14 +1843,8 @@ fn map_subject(row: &turso::Row) -> Result<core::models::Subject, AppError> {
             let raw: String = row.get(6).map_err(upstream)?;
             json_list(&raw, "subject.countries")?
         },
-        syllabus_exam: {
-            let raw: Option<String> = row.get(7).map_err(upstream)?;
-            raw.filter(|s| !s.is_empty())
-        },
-        syllabus_subject: {
-            let raw: Option<String> = row.get(8).map_err(upstream)?;
-            raw.filter(|s| !s.is_empty())
-        },
+        syllabus_exam,
+        syllabus_subject,
     })
 }
 
@@ -1909,12 +1922,13 @@ fn map_exam(row: &turso::Row) -> Result<core::models::Exam, AppError> {
     })
 }
 
-/// All exams as stored.
+/// All exams as stored, in code order so the list and the catalog snapshot
+/// agree.
 pub async fn list_exams(s: &DbState) -> Result<Vec<core::models::Exam>, AppError> {
     with_conn(s, |conn| async move {
         let mut rows = conn
             .query(
-                "SELECT code,name,countries,status,has_full_paper,subjects_required,duration_minutes,rules FROM exams",
+                "SELECT code,name,countries,status,has_full_paper,subjects_required,duration_minutes,rules FROM exams ORDER BY code",
                 (),
             )
             .await
@@ -1946,6 +1960,209 @@ pub async fn get_exam(s: &DbState, code: &str) -> Result<Option<core::models::Ex
         }
     })
     .await
+}
+
+/// Build the whole static catalog in one gate permit: one scan of `exams`,
+/// one of `subjects`, and one joined pass over `topics`/`subtopics`. No
+/// per-subject round trip, no live question counts, so the answer changes only
+/// when the bank does.
+async fn build_catalog(s: &DbState) -> Result<core::models::Catalog, AppError> {
+    with_conn(s, |conn| async move {
+        let mut exams: Vec<core::models::CatalogExam> = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT code,name,countries,status,has_full_paper,subjects_required,duration_minutes,rules FROM exams ORDER BY code",
+                (),
+            )
+            .await
+            .map_err(upstream)?;
+        while let Some(row) = rows.next().await.map_err(upstream)? {
+            let exam = map_exam(&row)?;
+            exams.push(core::models::CatalogExam {
+                code: exam.code,
+                name: exam.name,
+                countries: exam.countries,
+                status: exam.status,
+                has_full_paper: exam.has_full_paper,
+                subjects_required: exam.subjects_required,
+                duration_minutes: exam.duration_minutes,
+                rules: exam.rules,
+                subjects: Vec::new(),
+            });
+        }
+
+        // Subjects grouped by their owning exam. A subject that borrows
+        // another offering's syllabus keeps the pointer and carries no tree,
+        // so the same WAEC syllabus is not copied under NECO.
+        let mut mapped: Vec<core::models::Subject> = Vec::new();
+        let mut rows = conn
+            .query(
+                "SELECT slug,exam,name,\"order\",is_compulsory,objective_paper_questions,countries,syllabus_exam,syllabus_subject FROM subjects ORDER BY exam,\"order\",slug",
+                (),
+            )
+            .await
+            .map_err(upstream)?;
+        while let Some(row) = rows.next().await.map_err(upstream)? {
+            mapped.push(map_subject(&row)?);
+        }
+        let mut by_exam: std::collections::HashMap<String, Vec<core::models::CatalogSubject>> =
+            std::collections::HashMap::new();
+        // Every subject carrying a complete pointer. The syllabus endpoint
+        // resolves such a subject to the owner's tree, so the catalog must not
+        // attach its own rows even when the owner is missing from the snapshot.
+        let mut pointed: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for subject in mapped {
+            let owner = core::catalog::syllabus_owner(&subject.exam, &subject.slug, &subject);
+            let has_pointer = owner != (subject.exam.clone(), subject.slug.clone());
+            if has_pointer {
+                pointed.insert((subject.exam.clone(), subject.slug.clone()));
+            }
+            by_exam
+                .entry(subject.exam.clone())
+                .or_default()
+                .push(core::models::CatalogSubject {
+                    slug: subject.slug,
+                    name: subject.name,
+                    order: subject.order,
+                    is_compulsory: subject.is_compulsory,
+                    objective_paper_questions: subject.objective_paper_questions,
+                    countries: subject.countries,
+                    syllabus_exam: has_pointer.then_some(owner.0),
+                    syllabus_subject: has_pointer.then_some(owner.1),
+                    topics: Vec::new(),
+                });
+        }
+
+        // One joined pass. Rows arrive in topic order, so a topic is a run of
+        // consecutive rows: append a subtopic to the last topic of the key
+        // rather than searching the whole subject.
+        let mut trees: std::collections::HashMap<
+            (String, String),
+            Vec<core::models::CatalogTopic>,
+        > = std::collections::HashMap::new();
+        let mut rows = conn
+            .query(
+                "SELECT t.exam,t.subject,t.slug,t.name,t.\"order\",t.weight,t.objectives,t.countries,st.slug,st.name,st.\"order\",st.objectives FROM topics t LEFT JOIN subtopics st ON st.topic=t.slug ORDER BY t.exam,t.subject,t.\"order\",t.slug,st.\"order\",st.slug",
+                (),
+            )
+            .await
+            .map_err(upstream)?;
+        while let Some(row) = rows.next().await.map_err(upstream)? {
+            let exam: String = row.get(0).map_err(upstream)?;
+            let subject: String = row.get(1).map_err(upstream)?;
+            let slug: String = row.get(2).map_err(upstream)?;
+            let list = trees.entry((exam, subject)).or_default();
+            if list.last().map(|t| t.slug.as_str()) != Some(slug.as_str()) {
+                let objectives: String = row.get(6).map_err(upstream)?;
+                let countries: String = row.get(7).map_err(upstream)?;
+                list.push(core::models::CatalogTopic {
+                    slug: slug.clone(),
+                    name: row.get(3).map_err(upstream)?,
+                    order: req_int::<u32>(row.get_value(4).map_err(upstream)?, "topic.order")?,
+                    weight: req_int::<u32>(row.get_value(5).map_err(upstream)?, "topic.weight")?,
+                    objectives: json_list(&objectives, "topic.objectives")?,
+                    countries: json_list(&countries, "topic.countries")?,
+                    subtopics: Vec::new(),
+                });
+            }
+            let subtopic = opt_string(row.get_value(8).map_err(upstream)?, "subtopic.slug")?;
+            if let Some(subtopic) = subtopic {
+                let objectives = match opt_string(
+                    row.get_value(11).map_err(upstream)?,
+                    "subtopic.objectives",
+                )? {
+                    Some(raw) => json_list(&raw, "subtopic.objectives")?,
+                    None => Vec::new(),
+                };
+                list.last_mut()
+                    .expect("a topic precedes its subtopic")
+                    .subtopics
+                    .push(core::models::CatalogSubtopic {
+                        slug: subtopic,
+                        name: row.get(9).map_err(upstream)?,
+                        order: req_int::<u32>(
+                            row.get_value(10).map_err(upstream)?,
+                            "subtopic.order",
+                        )?,
+                        objectives,
+                    });
+            }
+        }
+
+        for exam in &mut exams {
+            let code = exam.code.clone();
+            let Some(subjects) = by_exam.remove(&code) else {
+                continue;
+            };
+            exam.subjects = subjects
+                .into_iter()
+                .map(|mut subject| {
+                    if !pointed.contains(&(code.clone(), subject.slug.clone())) {
+                        subject.topics = trees
+                            .remove(&(code.clone(), subject.slug.clone()))
+                            .unwrap_or_default();
+                    }
+                    subject
+                })
+                .collect();
+        }
+
+        Ok(core::models::Catalog {
+            revision: String::new(),
+            exams,
+        })
+    })
+    .await
+}
+
+/// The prebuilt catalog answer, cached against the bank version. The first
+/// caller pays the three scans and one serialisation; every later caller gets
+/// the same bytes and strong ETag for a refcount bump.
+pub async fn catalog_artifact(
+    s: &DbState,
+) -> Result<std::sync::Arc<crate::state::CatalogArtifact>, AppError> {
+    use sha2::Digest as _;
+
+    let version = s
+        .bank_version
+        .read()
+        .map(|v| v.clone())
+        .unwrap_or_else(|_| format!("v{}", super::schema::CONTRACT_VERSION));
+    if let Some(cached) = s.catalog_cache.read().await.as_ref() {
+        if cached.version == version {
+            return Ok(std::sync::Arc::clone(cached));
+        }
+    }
+
+    let mut catalog = build_catalog(s).await?;
+    catalog.revision = version.clone();
+    let body = serde_json::to_vec(&catalog)
+        .map_err(|e| AppError::Internal(format!("catalog serialise: {e}")))?;
+    let etag: axum::http::HeaderValue = format!(
+        "\"{}\"",
+        crate::core::hex::encode(&sha2::Sha256::digest(&body))
+    )
+    .parse()
+    .map_err(|e| AppError::Internal(format!("catalog etag: {e}")))?;
+    let artifact = std::sync::Arc::new(crate::state::CatalogArtifact {
+        version: version.clone(),
+        etag,
+        body: axum::body::Bytes::from(body),
+        catalog: std::sync::Arc::new(catalog),
+    });
+
+    // A sync may have advanced the version while we were assembling. Only
+    // publish when the answer still describes the current bank.
+    let current = s
+        .bank_version
+        .read()
+        .map(|v| v.clone())
+        .unwrap_or_else(|_| format!("v{}", super::schema::CONTRACT_VERSION));
+    if current == version {
+        *s.catalog_cache.write().await = Some(std::sync::Arc::clone(&artifact));
+    }
+    Ok(artifact)
 }
 
 /// The board's paper requirements for one exam in one country. Empty where

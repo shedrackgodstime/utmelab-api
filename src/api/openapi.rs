@@ -19,8 +19,8 @@ use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder
 use utoipa::{Modify, OpenApi};
 
 use crate::api::v1::{
-    blueprints, exams, keys, lessons, meta, novels, papers, passages, public, questions, reports,
-    subjects, theory, tokens, topics,
+    blueprints, catalog, exams, keys, lessons, meta, novels, papers, passages, public, questions,
+    reports, subjects, theory, tokens, topics,
 };
 
 /// The whole contract, as a value. `site/openapi.json` is this serialised.
@@ -77,6 +77,7 @@ tok_...`; every data route accepts either credential.",
     ),
     servers((url = "https://api.jambmax.com", description = "Production")),
     paths(
+        catalog::snapshot,
         exams::list,
         subjects::by_exam,
         subjects::subject,
@@ -163,6 +164,11 @@ tok_...`; every data route accepts either credential.",
         crate::core::models::SyllabusTopic,
         crate::core::models::SyllabusSubtopic,
         crate::core::models::SyllabusSummary,
+        crate::core::models::Catalog,
+        crate::core::models::CatalogExam,
+        crate::core::models::CatalogSubject,
+        crate::core::models::CatalogTopic,
+        crate::core::models::CatalogSubtopic,
         crate::core::models::Coverage,
         crate::core::models::TableRef,
         crate::core::models::RowPage,

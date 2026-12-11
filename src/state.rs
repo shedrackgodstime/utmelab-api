@@ -138,6 +138,20 @@ pub type BankVersion = Arc<std::sync::RwLock<String>>;
 pub type PublicDiscoveryCache =
     Arc<RwLock<Option<(String, Arc<Vec<crate::core::models::PublicExam>>)>>>;
 
+/// The prebuilt `/v1/catalog` answer. The tree is static per bank version, so
+/// the bytes and their strong ETag are computed once and reused. `catalog` is
+/// kept beside the bytes so the MCP mirror can read the typed shape without
+/// serialising and parsing it again.
+#[derive(Debug)]
+pub struct CatalogArtifact {
+    pub version: String,
+    pub etag: axum::http::HeaderValue,
+    pub body: axum::body::Bytes,
+    pub catalog: Arc<crate::core::models::Catalog>,
+}
+
+pub type CatalogCache = Arc<RwLock<Option<Arc<CatalogArtifact>>>>;
+
 /// One-entry cache for the small metadata bundle needed before selecting a
 /// paper. Question rows and verification results never enter this cache.
 #[derive(Clone)]
@@ -166,6 +180,7 @@ pub struct AppState {
     pub limiter: SharedLimiter,
     pub bank_version: BankVersion,
     pub discovery_cache: PublicDiscoveryCache,
+    pub catalog_cache: CatalogCache,
     pub paper_metadata_cache: PaperMetadataCache,
     pub media_base_url: Arc<str>,
 }
@@ -201,6 +216,7 @@ pub struct DbState {
     pub limiter: SharedLimiter,
     pub bank_version: BankVersion,
     pub discovery_cache: PublicDiscoveryCache,
+    pub catalog_cache: CatalogCache,
     pub paper_metadata_cache: PaperMetadataCache,
     pub media_base_url: Arc<str>,
 }
@@ -227,6 +243,7 @@ impl DbState {
                 crate::store::schema::CONTRACT_VERSION
             ))),
             discovery_cache: Arc::new(RwLock::new(None)),
+            catalog_cache: Arc::new(RwLock::new(None)),
             paper_metadata_cache: Arc::new(RwLock::new(None)),
             media_base_url: Arc::from(crate::config::DEFAULT_MEDIA_BASE_URL),
         }
@@ -249,6 +266,7 @@ impl axum::extract::FromRef<AppState> for DbState {
             limiter: Arc::clone(&state.limiter),
             bank_version: Arc::clone(&state.bank_version),
             discovery_cache: Arc::clone(&state.discovery_cache),
+            catalog_cache: Arc::clone(&state.catalog_cache),
             paper_metadata_cache: Arc::clone(&state.paper_metadata_cache),
             media_base_url: Arc::clone(&state.media_base_url),
         }

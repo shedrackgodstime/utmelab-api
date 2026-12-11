@@ -246,6 +246,101 @@ pub struct Coverage {
     pub summary: SyllabusSummary,
 }
 
+/// The whole static curriculum, one call: every exam, its subjects, and each
+/// subject's syllabus tree. `revision` is the replica's bank version, so a
+/// client can compare rather than diff.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct Catalog {
+    pub revision: String,
+    pub exams: Vec<CatalogExam>,
+}
+
+/// One exam in the catalog. Same identity as `GET /v1/exams`, with its
+/// subjects nested under it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogExam {
+    pub code: String,
+    pub name: String,
+    /// Member countries running this exam. Empty where unstated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countries: Vec<String>,
+    pub status: String,
+    /// Whether a full paper can be assembled at all. Null where unstated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_full_paper: Option<bool>,
+    /// Subjects in a full paper (JAMB: 4). Null where unstated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subjects_required: Option<u32>,
+    /// Minutes for a full sitting, verified only. Null where unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_minutes: Option<u32>,
+    /// Board-stated rules a consumer must know. Empty where unstated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    pub subjects: Vec<CatalogSubject>,
+}
+
+/// One subject offering in the catalog. The parent exam is the nesting, so it
+/// is not repeated. `topics` is absent when the subject borrows another
+/// offering's syllabus; follow `syllabus_exam` and `syllabus_subject`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogSubject {
+    pub slug: String,
+    pub name: String,
+    /// Canonical subject position within the exam.
+    pub order: u32,
+    pub is_compulsory: bool,
+    /// MCQs the objective paper holds. Null where unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective_paper_questions: Option<u32>,
+    /// Countries this exam offers the subject in. Empty means every country
+    /// the exam runs in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countries: Vec<String>,
+    /// Set only when this subject uses another offering's syllabus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syllabus_exam: Option<String>,
+    /// Set only when this subject uses another offering's syllabus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syllabus_subject: Option<String>,
+    /// The syllabus tree. Absent when it is borrowed or empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<CatalogTopic>,
+}
+
+/// One topic in a subject's syllabus. The parent keys are the nesting, and a
+/// subtopic inherits the topic's country scope.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogTopic {
+    pub slug: String,
+    pub name: String,
+    /// Canonical position within the subject.
+    pub order: u32,
+    /// Marks the board gives this topic. Zero means "not published".
+    pub weight: u32,
+    /// Examinable statements attached at topic level. Empty where the board
+    /// states none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objectives: Vec<String>,
+    /// Countries this topic belongs to. Empty means every member country.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtopics: Vec<CatalogSubtopic>,
+}
+
+/// One leaf under a topic. It carries no country scope: that is the topic's.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogSubtopic {
+    pub slug: String,
+    pub name: String,
+    /// Canonical position within the topic.
+    pub order: u32,
+    /// Leaf-level objectives where the bank states them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objectives: Vec<String>,
+}
+
 /// One novel quiz row as served. `novel_id` is stamped by the caller.
 /// The stored row does not carry it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]

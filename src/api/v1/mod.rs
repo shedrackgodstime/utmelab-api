@@ -17,6 +17,7 @@
 //!   `api` layers the read budget over this router, so a *write* module is
 //!   merged outside it (see `reports` in `api::router`).
 pub mod blueprints;
+pub mod catalog;
 pub mod exams;
 pub mod keys;
 pub mod lessons;
@@ -37,7 +38,9 @@ use axum::Router;
 use crate::state::AppState;
 
 /// Read endpoints. `reports` is deliberately absent: it writes, so
-/// `api::router` merges it under the write budget instead.
+/// `api::router` merges it under the write budget instead. `catalog` is absent
+/// too: its body owns a prebuilt ETag and is mounted outside the generic ETag
+/// layer in `api::router`.
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(meta::router(state.clone()))

@@ -98,6 +98,69 @@
         }
       }
     },
+    "/api/v1/catalog": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "The whole static curriculum in one snapshot, with a strong ETag.",
+        "operationId": "getCatalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The caller's ETag still matches the bank."
+          },
+          "401": {
+            "description": "An API key is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key lacks the required scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller has exceeded the applicable rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The API is temporarily unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exams": {
       "get": {
         "tags": [
@@ -3473,6 +3536,235 @@
           }
         }
       },
+      "Catalog": {
+        "type": "object",
+        "description": "The whole static curriculum, one call: every exam, its subjects, and each\nsubject's syllabus tree. `revision` is the replica's bank version, so a\nclient can compare rather than diff.",
+        "required": [
+          "revision",
+          "exams"
+        ],
+        "properties": {
+          "exams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogExam"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogExam": {
+        "type": "object",
+        "description": "One exam in the catalog. Same identity as `GET /v1/exams`, with its\nsubjects nested under it.",
+        "required": [
+          "code",
+          "name",
+          "status",
+          "subjects"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Member countries running this exam. Empty where unstated."
+          },
+          "duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minutes for a full sitting, verified only. Null where unverified.",
+            "minimum": 0
+          },
+          "has_full_paper": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a full paper can be assembled at all. Null where unstated."
+          },
+          "name": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Board-stated rules a consumer must know. Empty where unstated."
+          },
+          "status": {
+            "type": "string"
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSubject"
+            }
+          },
+          "subjects_required": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Subjects in a full paper (JAMB: 4). Null where unstated.",
+            "minimum": 0
+          }
+        }
+      },
+      "CatalogSubject": {
+        "type": "object",
+        "description": "One subject offering in the catalog. The parent exam is the nesting, so it\nis not repeated. `topics` is absent when the subject borrows another\noffering's syllabus; follow `syllabus_exam` and `syllabus_subject`.",
+        "required": [
+          "slug",
+          "name",
+          "order",
+          "is_compulsory"
+        ],
+        "properties": {
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Countries this exam offers the subject in. Empty means every country\nthe exam runs in."
+          },
+          "is_compulsory": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "objective_paper_questions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "MCQs the objective paper holds. Null where unverified.",
+            "minimum": 0
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Canonical subject position within the exam.",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string"
+          },
+          "syllabus_exam": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set only when this subject uses another offering's syllabus."
+          },
+          "syllabus_subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set only when this subject uses another offering's syllabus."
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogTopic"
+            },
+            "description": "The syllabus tree. Absent when it is borrowed or empty."
+          }
+        }
+      },
+      "CatalogSubtopic": {
+        "type": "object",
+        "description": "One leaf under a topic. It carries no country scope: that is the topic's.",
+        "required": [
+          "slug",
+          "name",
+          "order"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "objectives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Leaf-level objectives where the bank states them."
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Canonical position within the topic.",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogTopic": {
+        "type": "object",
+        "description": "One topic in a subject's syllabus. The parent keys are the nesting, and a\nsubtopic inherits the topic's country scope.",
+        "required": [
+          "slug",
+          "name",
+          "order",
+          "weight"
+        ],
+        "properties": {
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Countries this topic belongs to. Empty means every member country."
+          },
+          "name": {
+            "type": "string"
+          },
+          "objectives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Examinable statements attached at topic level. Empty where the board\nstates none."
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Canonical position within the subject.",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string"
+          },
+          "subtopics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogSubtopic"
+            }
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Marks the board gives this topic. Zero means \"not published\".",
+            "minimum": 0
+          }
+        }
+      },
       "Choice": {
         "type": "object",
         "required": [
@@ -6425,14 +6717,14 @@
               "string",
               "null"
             ],
-            "description": "If this subject uses another exam's syllabus, the exam code (e.g., \"WAEC\").\nNull means this exam's own syllabus."
+            "description": "The exam that owns the syllabus this subject uses, when it borrows one.\nNull means this offering's own syllabus."
           },
           "syllabus_subject": {
             "type": [
               "string",
               "null"
             ],
-            "description": "If this subject uses another exam's syllabus, the subject slug (e.g., \"biology\").\nNull means this exam's own syllabus."
+            "description": "The subject slug that owns the borrowed syllabus.\nNull means this offering's own syllabus."
           }
         }
       },

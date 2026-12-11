@@ -1,10 +1,11 @@
 //! Resource URIs and their reads.
 //!
 //! A resource is a catalog read, addressed by `utmelab://catalog/<tail>` where
-//! `<tail>` is the `/api/v1` path with the version stripped. The read calls the
+//! `<tail>` is the `/api/v1` path with the version stripped. Most reads call the
 //! exact `api::v1` handler the HTTP route mounts, with the same scope check and
 //! same `core` render, so a resource and its HTTP twin cannot drift: there is one
-//! implementation, and [`read`] only routes to it.
+//! implementation, and [`read`] only routes to it. The whole-catalog read uses
+//! the cached artifact the HTTP handler serves, so both surfaces share one tree.
 //!
 //! A read with no parameters is a concrete resource ([`list`]); a read whose
 //! path carries one is a template ([`templates`]). The two lists together
@@ -25,9 +26,10 @@ use crate::{
         blueprints, exams, keys, lessons, meta, novels, papers, passages, questions, subjects,
         theory, topics,
     },
-    auth::{api_key::AuthedKey, Auth},
+    auth::{api_key::AuthedKey, Auth, SCOPE_READ_CATALOG},
     error::AppError,
     state::DbState,
+    store,
 };
 
 /// The prefix every resource shares. The authority names the surface
@@ -39,6 +41,11 @@ const JSON: &str = "application/json";
 /// Concrete resources: catalog reads that take no parameter.
 pub fn list() -> Vec<Resource> {
     vec![
+        res(
+            "catalog",
+            "Catalog",
+            "The whole static curriculum in one snapshot: exams, subjects, topics, subtopics.",
+        ),
         res("exams", "Exams", "Every exam the bank holds."),
         res(
             "novels",
@@ -194,6 +201,12 @@ pub async fn read(db: &DbState, auth: &Auth, uri: &str) -> Result<serde_json::Va
     };
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match seg.as_slice() {
+        ["catalog"] => {
+            auth.require(SCOPE_READ_CATALOG)?;
+            let artifact = store::catalog::catalog_artifact(db).await?;
+            serde_json::to_value(artifact.catalog.as_ref())
+                .map_err(|e| AppError::Internal(e.to_string()))
+        }
         ["lessons", id] => read!(lessons::one(
             State(db.clone()),
             AuthedKey(auth.clone()),

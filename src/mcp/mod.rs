@@ -371,7 +371,7 @@ mod tests {
                 .as_array()
                 .expect("resources")
                 .len(),
-            7
+            8
         );
 
         let (_, templates) = rpc(

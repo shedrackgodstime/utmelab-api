@@ -262,11 +262,11 @@ pub struct Subject {
     /// Countries this exam offers the subject in. Empty means every country
     /// the exam runs in.
     pub countries: Vec<String>,
-    /// If this subject uses another exam's syllabus, the exam code (e.g., "WAEC").
-    /// Null means this exam's own syllabus.
+    /// The exam that owns the syllabus this subject uses, when it borrows one.
+    /// Null means this offering's own syllabus.
     pub syllabus_exam: Option<String>,
-    /// If this subject uses another exam's syllabus, the subject slug (e.g., "biology").
-    /// Null means this exam's own syllabus.
+    /// The subject slug that owns the borrowed syllabus.
+    /// Null means this offering's own syllabus.
     pub syllabus_subject: Option<String>,
 }
 

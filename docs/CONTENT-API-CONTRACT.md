@@ -118,6 +118,10 @@ one-based position in the parent's ordered reference array.
 }
 ```
 
+`syllabus_exam` and `syllabus_subject` appear only as a complete pair naming a
+different offering. A subject that uses its own syllabus omits both, including
+when the stored row names itself.
+
 ### Syllabus
 
 ```json
@@ -154,6 +158,41 @@ lives in lessons and is reached through `lesson_refs`. Subtopics may also carry
 `lesson_refs` when a lesson is placed more precisely than the parent topic.
 `question_count` and `summary` counts may remain as catalogue metadata, but
 they do not represent learner progress.
+
+### Catalog snapshot
+
+`GET /api/v1/catalog` returns the whole static curriculum in one answer. It is
+the union of the exam, subject, syllabus, and topic responses, nested once:
+
+```text
+exam -> subjects -> topics -> subtopics
+```
+
+The parent key is the nesting, so a subject does not repeat `exam`, a topic
+does not repeat `subject` or `exam`, and a subtopic does not repeat `topic`.
+Optional empty arrays and null scalars are omitted. The required top-level
+collections (`exams`, and each exam's `subjects`) are always present, even when
+empty. `revision` is the replica bank version and changes only when the bank
+does.
+
+The snapshot excludes questions, live counts (`question_count`, `summary`),
+lesson bodies, and `lesson_refs`. Lessons are separate content with their own
+lifecycle.
+
+When a subject borrows another offering's syllabus, its `syllabus_exam` and
+`syllabus_subject` fields name the owner and its `topics` is absent. The owner
+subject appears in the same snapshot, so the client follows one pointer instead
+of receiving a second copy of the tree.
+
+A subject whose stored mapping names itself, or names only half a pair, is
+treated as having no mapping. The mapping fields are omitted and its own
+syllabus is served. A complete pointer is reported as stored. If its owner is
+absent from the snapshot, the subject carries no topics, matching the empty tree
+the syllabus endpoint serves for a missing owner.
+
+The response carries a strong `ETag` over the exact bytes. The route caches the
+built snapshot per bank version, so a matching `If-None-Match` returns `304`
+without reading the database.
 
 ## 4. Lesson
 
@@ -343,8 +382,7 @@ must not remove the existing filtering capability without a versioned change.
 The Content API implements this contract:
 
 1. `GET /api/v1/lessons/{lesson_id}` returns the current published lesson.
-2. Syllabus topics and subtopics expose `lesson_refs`, while topic detail does
-   the same for topic-level placements.
+2. Syllabus topics and subtopics expose `lesson_refs`, while topic detail door topic-level placements.
 3. Note fields and note routes are absent from the replacement surface.
 4. Question responses retain the existing exam,
    subject, year, source, subtopic, passage, verification, answer-withholding,
@@ -352,6 +390,8 @@ The Content API implements this contract:
 5. Lesson-to-example-question and topic-to-lesson relationships are validated ID
    references; do not infer them from titles.
 6. `site/openapi.json` is generated from the implemented routes and DTOs.
+7. `GET /api/v1/catalog` returns the static curriculum tree with a bank-version
+   revision and a strong `ETag`.
 
 ## 10. Out of scope
 

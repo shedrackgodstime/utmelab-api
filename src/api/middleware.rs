@@ -128,7 +128,7 @@ pub async fn etag(request: Request<Body>, next: Next) -> Response {
     Response::from_parts(parts, Body::from(bytes))
 }
 
-fn etag_matches(header: &str, tag: &str) -> bool {
+pub(crate) fn etag_matches(header: &str, tag: &str) -> bool {
     header.split(',').any(|t| {
         let t = t.trim();
         t == "*" || t == tag || t.strip_prefix("W/").is_some_and(|w| w == tag)

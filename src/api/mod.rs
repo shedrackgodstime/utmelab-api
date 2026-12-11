@@ -54,6 +54,14 @@ pub fn router(state: AppState, cfg: &Config) -> Router<AppState> {
         .layer(from_fn_with_state(state.clone(), verify_key))
         .layer(from_fn(middleware::etag))
         .layer(cfg.fast_timeout());
+    // The catalog snapshot is the one read larger than the generic ETag
+    // layer's collect cap, and its handler already holds prebuilt bytes and a
+    // strong ETag. Mount it outside that layer: the handler answers
+    // If-None-Match from the cache, so a cold revalidation never touches the
+    // store, serialises the tree, or hashes a body.
+    let catalog = v1::catalog::router(state.clone())
+        .layer(from_fn_with_state(state.clone(), verify_key))
+        .layer(cfg.fast_timeout());
     // The discovery surface is the one place with no key to verify, so it is
     // mounted without `verify_key`; an IP ceiling stands in for the quota a key
     // would otherwise carry. Keeping it a separate router is what makes the
@@ -68,6 +76,7 @@ pub fn router(state: AppState, cfg: &Config) -> Router<AppState> {
         .layer(from_fn_with_state(state.clone(), verify_key));
     Router::new()
         .merge(reads)
+        .merge(catalog)
         .merge(public)
         .merge(writes)
         .layer(from_fn_with_state(state.clone(), middleware::bank_version))
