@@ -987,6 +987,27 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
     crate::store::write::execute_write_batch(s, statements).await
 }
 
+/// Remove every lesson-scoped row and detach lessons from syllabus parents.
+/// Used to start the lesson catalog from a clean slate before a v2 re-import;
+/// tracked like any write so the reset pushes upstream.
+pub async fn reset_lessons(s: &DbState) -> Result<(), AppError> {
+    let statements = vec![
+        ("DELETE FROM lesson_questions", Vec::new()),
+        ("DELETE FROM lesson_passages", Vec::new()),
+        ("DELETE FROM lessons", Vec::new()),
+        (
+            "UPDATE topics SET lesson_refs='[]' WHERE lesson_refs IS NOT NULL AND lesson_refs<>'[]'",
+            Vec::new(),
+        ),
+        (
+            "UPDATE subtopics SET lesson_refs='[]' WHERE lesson_refs IS NOT NULL AND lesson_refs<>'[]'",
+            Vec::new(),
+        ),
+    ];
+    crate::store::write::execute_write_batch(s, statements).await?;
+    Ok(())
+}
+
 fn map_lesson_question(row: &turso::Row) -> Result<LessonQuestion, AppError> {
     let kind_raw: String = row.get(1).map_err(upstream)?;
     let kind = match kind_raw.as_str() {
@@ -1135,11 +1156,40 @@ mod tests {
     use super::*;
     use crate::{
         core::models::{
-            ContentBlock, OpeningAnchor, RichText, StudyCheck, StudyCheckAnswer, StudyCheckKind,
-            StudyCheckOption,
+            Choice, ContentBlock, LessonQuestion, LessonQuestionKind, OpeningAnchor, RichText,
+            StudyCheck, StudyCheckAnswer, StudyCheckKind, StudyCheckOption,
         },
         testing::{api_schema, bank_schema, conn_of, db_state, replica},
     };
+
+    /// Every lesson places at least one question via `question_ref`; bundles
+    /// using `valid_lesson` must include this record (or another resolving
+    /// question) in `questions`.
+    pub const FIXTURE_QUESTION_ID: &str = "lq-fixture";
+
+    fn valid_question(id: &str) -> LessonQuestion {
+        LessonQuestion {
+            id: id.to_string(),
+            kind: LessonQuestionKind::MultipleChoice,
+            title: None,
+            prompt: RichText {
+                text: "Prompt".to_string(),
+                inline: Vec::new(),
+            },
+            options: vec![Choice {
+                id: "a".to_string(),
+                text: RichText::default(),
+            }],
+            answer: None,
+            answer_guidance: None,
+            feedback: None,
+            hint: None,
+            objective_id: None,
+            passage_id: None,
+            worked_solution: None,
+            provenance: Default::default(),
+        }
+    }
 
     fn valid_lesson(id: &str, subject: &str, title: &str) -> Lesson {
         let text = || RichText {
@@ -1162,32 +1212,13 @@ mod tests {
                     heading: "Start".to_string(),
                     text: text(),
                 },
-                ContentBlock::Example {
-                    id: "example".to_string(),
-                    title: None,
-                    prompt: text(),
-                    steps: Vec::new(),
-                    answer: None,
+                ContentBlock::QuestionRef {
+                    id: "question-ref".to_string(),
+                    question_id: FIXTURE_QUESTION_ID.to_string(),
+                    presentation: None,
                 },
             ],
-            checks: vec![StudyCheck {
-                id: "check".to_string(),
-                order: 1,
-                position_after_block_id: None,
-                objective_id: None,
-                kind: StudyCheckKind::MultipleChoice,
-                prompt: text(),
-                options: vec![StudyCheckOption {
-                    id: "option".to_string(),
-                    content: text(),
-                }],
-                answer: StudyCheckAnswer {
-                    option_id: "option".to_string(),
-                },
-                feedback: text(),
-                hint: None,
-                provenance: Default::default(),
-            }],
+            checks: Vec::new(),
             misconceptions: Vec::new(),
             summary: vec![text()],
             example_question_refs: Vec::new(),
@@ -1466,7 +1497,7 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
-            questions: Vec::new(),
+            questions: vec![valid_question(FIXTURE_QUESTION_ID)],
             passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("partial import");
@@ -1668,7 +1699,7 @@ mod tests {
                 },
             ],
             example_question_links: Vec::new(),
-            questions: Vec::new(),
+            questions: vec![valid_question(FIXTURE_QUESTION_ID)],
             passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("import");
@@ -1785,7 +1816,7 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
-            questions: Vec::new(),
+            questions: vec![valid_question(FIXTURE_QUESTION_ID)],
             passages: Vec::new(),
         };
         import_bundle(&s, &topic_bundle).await.expect("topic link");
@@ -1875,7 +1906,7 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
-            questions: Vec::new(),
+            questions: vec![valid_question(FIXTURE_QUESTION_ID)],
             passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("partial import");
@@ -1928,6 +1959,10 @@ mod tests {
 
     fn bundle_with_refs() -> LessonBundle {
         let mut lesson = valid_lesson("lesson:refs", "physics", "Refs");
+        // Drop the fixture placement; this bundle exercises its own refs.
+        lesson
+            .content
+            .retain(|b| !matches!(b, ContentBlock::QuestionRef { question_id, .. } if question_id == FIXTURE_QUESTION_ID));
         lesson.content.push(ContentBlock::PassageRef {
             id: "b-passage".to_string(),
             passage_id: "lp-1".to_string(),
@@ -2096,6 +2131,131 @@ mod tests {
             }
             other => panic!("expected BadRequest, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn import_bundle_rejects_v1_shaped_lessons() {
+        let s = seeded_state().await;
+
+        // Inline example block — the v1 worked-example shape.
+        let mut bundle = bundle_with_refs();
+        bundle.lessons[0].content.push(ContentBlock::Example {
+            id: "ex".to_string(),
+            title: None,
+            prompt: text("Worked example"),
+            steps: Vec::new(),
+            answer: None,
+        });
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("inline example must fail")
+        {
+            AppError::BadRequest(message) => {
+                assert!(message.contains("inline example"), "{message}")
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+
+        // Non-empty checks array — the v1 formative-check shape.
+        let mut bundle = bundle_with_refs();
+        bundle.lessons[0].checks.push(StudyCheck {
+            id: "check".to_string(),
+            order: 1,
+            position_after_block_id: None,
+            objective_id: None,
+            kind: StudyCheckKind::MultipleChoice,
+            prompt: text("Check"),
+            options: vec![StudyCheckOption {
+                id: "option".to_string(),
+                content: text("Option"),
+            }],
+            answer: StudyCheckAnswer {
+                option_id: "option".to_string(),
+            },
+            feedback: text("Feedback"),
+            hint: None,
+            provenance: Default::default(),
+        });
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("checks must fail")
+        {
+            AppError::BadRequest(message) => {
+                assert!(
+                    message.contains("checks must be lesson_questions"),
+                    "{message}"
+                )
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+
+        // A lesson with no question_ref placement at all.
+        let mut bundle = bundle_with_refs();
+        for lesson in &mut bundle.lessons {
+            lesson
+                .content
+                .retain(|b| !matches!(b, ContentBlock::QuestionRef { .. }));
+        }
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("questionless lesson must fail")
+        {
+            AppError::BadRequest(message) => {
+                assert!(message.contains("question_ref placement"), "{message}")
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_lessons_clears_all_lesson_state() {
+        let s = db_state(replica().await);
+        let conn = conn_of(&s).await;
+        api_schema(&conn).await;
+        bank_schema(&conn, &["topics", "subtopics"]).await;
+        conn.execute(
+            "INSERT INTO topics VALUES ('motion','physics','JAMB','Motion',1,0,'[]','[]','[]')",
+            (),
+        )
+        .await
+        .expect("topic");
+        let mut bundle = bundle_with_refs();
+        bundle.topic_links.push(TopicLessonLink {
+            exam: "JAMB".to_string(),
+            subject: "physics".to_string(),
+            topic_slug: "motion".to_string(),
+            subtopic_slug: None,
+            lesson_id: "lesson:refs".to_string(),
+            order_index: 1,
+        });
+        import_bundle(&s, &bundle).await.expect("import");
+
+        reset_lessons(&s).await.expect("reset");
+
+        assert!(get_lesson(&s, "lesson:refs")
+            .await
+            .expect("lesson read")
+            .is_none());
+        assert!(get_lesson_questions(&s, &["lq-1".to_string()])
+            .await
+            .expect("questions")
+            .is_empty());
+        assert!(get_lesson_passages(&s, &["lp-1".to_string()])
+            .await
+            .expect("passages")
+            .is_empty());
+        let mut rows = conn
+            .query("SELECT lesson_refs FROM topics WHERE slug='motion'", ())
+            .await
+            .expect("topic refs");
+        let raw: String = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("result")
+            .get(0)
+            .expect("json");
+        assert_eq!(raw, "[]");
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         ),
         "import-theory" => import_theory_cmd(args.get(1).cloned().unwrap_or_default()),
         "import-lessons" => import_lessons_cmd(args.get(1).cloned().unwrap_or_default()),
+        "reset-lessons" => reset_lessons_cmd(),
         "clean-content-schema" => clean_content_schema_cmd(),
         "admin-pull" => admin_pull_cmd(args.get(1).cloned().unwrap_or_default()),
         _ => return None,
@@ -254,6 +255,61 @@ fn import_lessons_cmd(path_str: String) -> i32 {
             },
             Err(e) => {
                 eprintln!("import lessons failed: {e}");
+                1
+            }
+        }
+    })
+}
+
+/// Delete every lesson, lesson question, lesson passage, and syllabus
+/// `lesson_refs` entry, then push the reset upstream. Destructive: run only
+/// when the lesson catalog is being rebuilt from scratch.
+fn reset_lessons_cmd() -> i32 {
+    let cfg = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if !cfg.has_db() {
+        eprintln!("no TURSO_DB_URL/TOKEN; nothing to reset");
+        return 1;
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start command runtime: {e}");
+            return 1;
+        }
+    };
+    rt.block_on(async move {
+        let Some(db) = store::sync::ready_db(&cfg).await else {
+            eprintln!("could not open replica or reach cloud");
+            return 1;
+        };
+        let st = utmelab_api::state::DbState::detached(db.clone());
+        if let Err(e) = store::schema::ensure_schema(&st).await {
+            eprintln!("ensure schema failed: {e}");
+            return 1;
+        }
+        match store::lessons::reset_lessons(&st).await {
+            Ok(()) => match store::sync::push_db(&db, &cfg).await {
+                Ok(()) => {
+                    println!("reset lessons, lesson questions/passages, and syllabus lesson_refs; pushed to cloud");
+                    pull_after_import(&cfg, "lesson reset");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("lesson reset committed locally but cloud push failed: {e}");
+                    1
+                }
+            },
+            Err(e) => {
+                eprintln!("reset lessons failed: {e}");
                 1
             }
         }

@@ -273,9 +273,11 @@ pub fn validate_content_block(block: &ContentBlock) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Validate the minimum teaching shape of a lesson. The opening is semantic
-/// rather than a particular heading, so this works for physics, English, and
-/// every other subject while keeping the learner's first step consistent.
+/// Validate the teaching shape of a lesson at import. The opening is
+/// semantic rather than a particular heading, so this works for physics,
+/// English, and every other subject. Imports are v2-only: questions must be
+/// `lesson_questions` records placed by `question_ref` blocks — inline
+/// example/question blocks and the checks array are rejected.
 pub fn validate_lesson(lesson: &Lesson) -> Result<(), AppError> {
     if lesson.content.is_empty() {
         return Err(AppError::BadRequest(format!(
@@ -303,21 +305,41 @@ pub fn validate_lesson(lesson: &Lesson) -> Result<(), AppError> {
             lesson.id
         )));
     }
-    // A lesson must contain at least one question-bearing element: an
-    // inline example/question, a `question_ref` placement, or a check.
-    // Worked examples and summaries are authored choices, not mandates —
-    // v2 lessons place questions as references and may omit either.
-    let has_question_content = lesson.content.iter().any(|block| {
-        matches!(
-            block,
-            ContentBlock::Example { .. }
-                | ContentBlock::Question { .. }
-                | ContentBlock::QuestionRef { .. }
-        )
-    }) || !lesson.checks.is_empty();
+    // The import contract is v2-only: inline example/question blocks and the
+    // checks array carry answers inside the lesson document. Every question
+    // must be a `lesson_questions` record placed by a `question_ref` block.
+    for block in &lesson.content {
+        match block {
+            ContentBlock::Example { id, .. } => {
+                return Err(AppError::BadRequest(format!(
+                    "lesson {} block {id} is an inline example; questions must be lesson_questions records placed by question_ref",
+                    lesson.id
+                )));
+            }
+            ContentBlock::Question { id, .. } => {
+                return Err(AppError::BadRequest(format!(
+                    "lesson {} block {id} is an inline question; questions must be lesson_questions records placed by question_ref",
+                    lesson.id
+                )));
+            }
+            _ => {}
+        }
+    }
+    if !lesson.checks.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "lesson {} has {} checks; checks must be lesson_questions records placed by question_ref",
+            lesson.id,
+            lesson.checks.len()
+        )));
+    }
+    // A lesson must place at least one question via `question_ref`.
+    let has_question_content = lesson
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::QuestionRef { .. }));
     if !has_question_content {
         return Err(AppError::BadRequest(format!(
-            "lesson {} must contain a question, worked example, or check",
+            "lesson {} must contain at least one question_ref placement",
             lesson.id
         )));
     }
