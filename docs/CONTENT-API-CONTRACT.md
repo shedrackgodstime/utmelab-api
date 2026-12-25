@@ -391,8 +391,10 @@ never dropped or inlined.
 Record ids are global, not lesson-scoped: any lesson may place any stored
 record, and re-importing a record id redefines it for every lesson that
 places it. Treat ids as publish-once identifiers — prefix them per authoring
-unit — and never reuse an id for different content. Records no lesson places
-take up no serve cost but persist until `reset-lessons` clears the catalog.
+unit — and never reuse an id for different content. Each import collects
+records nothing places: a question or passage survives only while a lesson
+references it, a question's `passage_id` names it, or the importing bundle
+just authored it.
 
 ## 5. Questions
 

@@ -999,7 +999,122 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
             ));
         }
     }
-    crate::store::write::execute_write_batch(s, statements).await
+    let written = crate::store::write::execute_write_batch(s, statements).await?;
+    collect_unreferenced_lesson_records(s, bundle).await?;
+    Ok(written)
+}
+
+/// Garbage-collect lesson records nothing places. A record survives while
+/// any lesson's content references it (drafts count — their placements are
+/// still authored intent), while a question's `passage_id` names it, or
+/// while the current bundle just authored it, which gives freshly staged
+/// records one import of grace before collection.
+async fn collect_unreferenced_lesson_records(
+    s: &DbState,
+    bundle: &LessonBundle,
+) -> Result<(), AppError> {
+    // Phase 1: question and passage-placement ids referenced by any
+    // lesson's content.
+    let mut question_refs = HashSet::new();
+    let mut passage_refs = HashSet::new();
+    let contents = with_conn(s, |conn| async move {
+        let mut rows = conn
+            .query("SELECT content FROM lessons", ())
+            .await
+            .map_err(upstream)?;
+        let mut contents = Vec::new();
+        while let Some(row) = rows.next().await.map_err(upstream)? {
+            contents.push(row.get::<String>(0).map_err(upstream)?);
+        }
+        Ok::<_, AppError>(contents)
+    })
+    .await?;
+    for content in contents {
+        let blocks: Vec<ContentBlock> = serde_json::from_str(&content)
+            .map_err(|e| AppError::Upstream(format!("lessons.content: {e}")))?;
+        for block in blocks {
+            match block {
+                ContentBlock::QuestionRef { question_id, .. } => {
+                    question_refs.insert(question_id);
+                }
+                ContentBlock::PassageRef { passage_id, .. } => {
+                    passage_refs.insert(passage_id);
+                }
+                _ => {}
+            }
+        }
+    }
+    for question in &bundle.questions {
+        question_refs.insert(question.id.clone());
+    }
+    for passage in &bundle.passages {
+        passage_refs.insert(passage.id.clone());
+    }
+
+    // Phase 2: delete unreferenced questions first. A passage kept alive
+    // only by a collected question's passage_id must die with it, so the
+    // passage reference set is computed after the question deletes commit.
+    let question_ids = select_ids(s, "lesson_questions").await?;
+    let question_deletes: Vec<(&str, Vec<turso::Value>)> = question_ids
+        .into_iter()
+        .filter(|id| !question_refs.contains(id))
+        .map(|id| {
+            (
+                "DELETE FROM lesson_questions WHERE id=?1",
+                vec![turso::Value::Text(id)],
+            )
+        })
+        .collect();
+    crate::store::write::execute_write_batch(s, question_deletes).await?;
+
+    // Phase 3: passage ids placed by lesson content or by surviving
+    // questions' passage_id.
+    let question_passage_ids = with_conn(s, |conn| async move {
+        let mut rows = conn
+            .query(
+                "SELECT passage_id FROM lesson_questions WHERE passage_id IS NOT NULL",
+                (),
+            )
+            .await
+            .map_err(upstream)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().await.map_err(upstream)? {
+            ids.push(row.get::<String>(0).map_err(upstream)?);
+        }
+        Ok::<_, AppError>(ids)
+    })
+    .await?;
+    passage_refs.extend(question_passage_ids);
+
+    let passage_ids = select_ids(s, "lesson_passages").await?;
+    let passage_deletes: Vec<(&str, Vec<turso::Value>)> = passage_ids
+        .into_iter()
+        .filter(|id| !passage_refs.contains(id))
+        .map(|id| {
+            (
+                "DELETE FROM lesson_passages WHERE id=?1",
+                vec![turso::Value::Text(id)],
+            )
+        })
+        .collect();
+    crate::store::write::execute_write_batch(s, passage_deletes).await?;
+    Ok(())
+}
+
+async fn select_ids(s: &DbState, table: &str) -> Result<Vec<String>, AppError> {
+    let sql = format!("SELECT id FROM {table}");
+    with_conn(s, |conn| {
+        let sql = sql.clone();
+        async move {
+            let mut rows = conn.query(&sql, ()).await.map_err(upstream)?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next().await.map_err(upstream)? {
+                ids.push(row.get::<String>(0).map_err(upstream)?);
+            }
+            Ok(ids)
+        }
+    })
+    .await
 }
 
 /// Remove every lesson-scoped row and detach lessons from syllabus parents.
@@ -2239,6 +2354,39 @@ mod tests {
             }
             other => panic!("expected BadRequest, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn import_bundle_collects_unreferenced_lesson_records() {
+        let s = seeded_state().await;
+        import_bundle(&s, &bundle_with_refs())
+            .await
+            .expect("first import");
+
+        // Re-import the same lesson placing a different question. lq-1 and
+        // lp-1 become unreferenced and are collected; the fixture question
+        // survives because the lesson places it.
+        let bundle = LessonBundle {
+            lessons: vec![valid_lesson("lesson:refs", "physics", "Refs")],
+            topic_links: Vec::new(),
+            example_question_links: Vec::new(),
+            questions: vec![valid_question(FIXTURE_QUESTION_ID)],
+            passages: Vec::new(),
+        };
+        import_bundle(&s, &bundle).await.expect("reimport");
+
+        assert!(get_lesson_questions(&s, &["lq-1".to_string()])
+            .await
+            .expect("questions")
+            .is_empty());
+        assert!(get_lesson_passages(&s, &["lp-1".to_string()])
+            .await
+            .expect("passages")
+            .is_empty());
+        assert!(get_lesson_questions(&s, &[FIXTURE_QUESTION_ID.to_string()])
+            .await
+            .expect("fixture question")
+            .contains_key(FIXTURE_QUESTION_ID));
     }
 
     #[tokio::test]
