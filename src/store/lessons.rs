@@ -2,9 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{upstream, with_conn};
+use super::{
+    catalog::{opt_json_col, opt_string},
+    upstream, with_conn,
+};
 use crate::{
-    core::models::{ContentReference, Lesson},
+    core::models::{
+        ContentBlock, ContentReference, Lesson, LessonAnswer, LessonPassage, LessonQuestion,
+        LessonQuestionKind,
+    },
     error::AppError,
     state::DbState,
 };
@@ -17,6 +23,13 @@ pub struct LessonBundle {
     pub topic_links: Vec<TopicLessonLink>,
     #[serde(default)]
     pub example_question_links: Vec<LessonExampleQuestionLink>,
+    /// Exam-neutral question records placed by `question_ref` blocks.
+    #[serde(default)]
+    pub questions: Vec<LessonQuestion>,
+    /// Exam-neutral passage records placed by `passage_ref` blocks and by
+    /// `passage_id` on lesson questions.
+    #[serde(default)]
+    pub passages: Vec<LessonPassage>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -52,6 +65,31 @@ fn json_col<T: serde::de::DeserializeOwned>(
     name: &'static str,
 ) -> Result<T, AppError> {
     serde_json::from_str(&raw).map_err(|error| AppError::Upstream(format!("{name}: {error}")))
+}
+
+/// The `kind` column stores the bare snake_case token, not a JSON string.
+fn lesson_question_kind_str(kind: LessonQuestionKind) -> &'static str {
+    match kind {
+        LessonQuestionKind::MultipleChoice => "multiple_choice",
+        LessonQuestionKind::OpenResponse => "open_response",
+        LessonQuestionKind::ShortAnswer => "short_answer",
+    }
+}
+
+fn opt_text(value: &Option<String>) -> turso::Value {
+    match value {
+        Some(v) => turso::Value::Text(v.clone()),
+        None => turso::Value::Null,
+    }
+}
+
+fn opt_json<T: serde::Serialize>(value: &Option<T>) -> Result<turso::Value, AppError> {
+    match value {
+        Some(v) => Ok(turso::Value::Text(
+            serde_json::to_string(v).map_err(|e| AppError::Internal(e.to_string()))?,
+        )),
+        None => Ok(turso::Value::Null),
+    }
 }
 
 fn calculated_content_hash(lesson: &Lesson) -> Result<String, AppError> {
@@ -117,6 +155,8 @@ pub async fn get_lesson(s: &DbState, id: &str) -> Result<Option<Lesson>, AppErro
                 example_question_refs: json_col(example_question_refs, "lessons.example_question_refs")?,
                 provenance: json_col(provenance, "lessons.provenance")?,
                 content_hash: row.get(14).map_err(upstream)?,
+                questions: HashMap::new(),
+                passages: HashMap::new(),
             }))
         }
     })
@@ -562,6 +602,232 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
             }
         }
     }
+    // Lesson-authored questions and passages are first-class records in
+    // the same bundle; lesson content places them by id through
+    // `question_ref`/`passage_ref` blocks. Every reference must resolve
+    // before anything commits: a missing id is an authoring error, never
+    // something to drop or inline.
+    let mut bundle_question_ids: HashMap<&str, &LessonQuestion> = HashMap::new();
+    for question in &bundle.questions {
+        if question.id.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "lesson question has an empty id".to_string(),
+            ));
+        }
+        if bundle_question_ids
+            .insert(question.id.as_str(), question)
+            .is_some()
+        {
+            return Err(AppError::BadRequest(format!(
+                "duplicate lesson question {}",
+                question.id
+            )));
+        }
+        if question.prompt.text.trim().is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "lesson question {} has an empty prompt",
+                question.id
+            )));
+        }
+        if question.kind == LessonQuestionKind::MultipleChoice {
+            let mut option_ids = HashSet::new();
+            for option in &question.options {
+                if !option_ids.insert(option.id.as_str()) {
+                    return Err(AppError::BadRequest(format!(
+                        "lesson question {} has duplicate option id {}",
+                        question.id, option.id
+                    )));
+                }
+            }
+            if let Some(LessonAnswer::Option(answer)) = &question.answer {
+                if !option_ids.contains(answer.option_id.as_str()) {
+                    return Err(AppError::BadRequest(format!(
+                        "lesson question {} answer names unknown option {}",
+                        question.id, answer.option_id
+                    )));
+                }
+            }
+        }
+    }
+    let mut bundle_passage_ids: HashSet<&str> = HashSet::new();
+    for passage in &bundle.passages {
+        if passage.id.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "lesson passage has an empty id".to_string(),
+            ));
+        }
+        if !bundle_passage_ids.insert(passage.id.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate lesson passage {}",
+                passage.id
+            )));
+        }
+        if passage.kind.trim().is_empty() || passage.text.text.trim().is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "lesson passage {} has an empty kind or text",
+                passage.id
+            )));
+        }
+    }
+    // A question's own `passage_id` resolves against the same neutral
+    // passage records; there is no second stimulus store.
+    for question in &bundle.questions {
+        if let Some(passage_id) = &question.passage_id {
+            if bundle_passage_ids.contains(passage_id.as_str()) {
+                continue;
+            }
+            let known = with_conn(s, |conn| {
+                let passage_id = passage_id.clone();
+                async move {
+                    let mut rows = conn
+                        .query(
+                            "SELECT 1 FROM lesson_passages WHERE id=?1",
+                            [passage_id.as_str()],
+                        )
+                        .await
+                        .map_err(upstream)?;
+                    Ok(rows.next().await.map_err(upstream)?.is_some())
+                }
+            })
+            .await?;
+            if !known {
+                return Err(AppError::BadRequest(format!(
+                    "lesson question {} names unknown passage {}",
+                    question.id, passage_id
+                )));
+            }
+        }
+    }
+    // Content references resolve against the bundle first, then the
+    // stored tables, so a lesson may place records authored earlier.
+    let mut referenced_question_ids: HashSet<String> = HashSet::new();
+    for lesson in &bundle.lessons {
+        for block in &lesson.content {
+            match block {
+                ContentBlock::QuestionRef {
+                    id: _,
+                    question_id,
+                    presentation,
+                } => {
+                    // `presentation` stays a string on the wire so a new
+                    // value keeps serving, but import pins the vocabulary:
+                    // authors get an error here, not a silent unknown at
+                    // read time.
+                    if let Some(presentation) = presentation {
+                        if presentation != "worked_example" {
+                            return Err(AppError::BadRequest(format!(
+                                "lesson {} question_ref {} has unknown presentation {}",
+                                lesson.id, question_id, presentation
+                            )));
+                        }
+                    }
+                    referenced_question_ids.insert(question_id.clone());
+                    if !bundle_question_ids.contains_key(question_id.as_str()) {
+                        let known = with_conn(s, |conn| {
+                            let question_id = question_id.clone();
+                            async move {
+                                let mut rows = conn
+                                    .query(
+                                        "SELECT 1 FROM lesson_questions WHERE id=?1",
+                                        [question_id.as_str()],
+                                    )
+                                    .await
+                                    .map_err(upstream)?;
+                                Ok(rows.next().await.map_err(upstream)?.is_some())
+                            }
+                        })
+                        .await?;
+                        if !known {
+                            return Err(AppError::BadRequest(format!(
+                                "lesson {} names unknown question {}",
+                                lesson.id, question_id
+                            )));
+                        }
+                    }
+                }
+                ContentBlock::PassageRef { passage_id, .. }
+                    if !bundle_passage_ids.contains(passage_id.as_str()) =>
+                {
+                    let known = with_conn(s, |conn| {
+                        let passage_id = passage_id.clone();
+                        async move {
+                            let mut rows = conn
+                                .query(
+                                    "SELECT 1 FROM lesson_passages WHERE id=?1",
+                                    [passage_id.as_str()],
+                                )
+                                .await
+                                .map_err(upstream)?;
+                            Ok(rows.next().await.map_err(upstream)?.is_some())
+                        }
+                    })
+                    .await?;
+                    if !known {
+                        return Err(AppError::BadRequest(format!(
+                            "lesson {} names unknown passage {}",
+                            lesson.id, passage_id
+                        )));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // A question's objective_id must name an objective of every lesson
+    // that places it. Stored questions need one lookup for their
+    // objective_id; bundle questions are already in hand.
+    let stored_question_ids: Vec<String> = referenced_question_ids
+        .iter()
+        .filter(|id| !bundle_question_ids.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let mut stored_objectives: HashMap<String, Option<String>> = HashMap::new();
+    if !stored_question_ids.is_empty() {
+        let placeholders = vec!["?"; stored_question_ids.len()].join(",");
+        let sql =
+            format!("SELECT id, objective_id FROM lesson_questions WHERE id IN ({placeholders})");
+        let params: Vec<turso::Value> = stored_question_ids
+            .iter()
+            .cloned()
+            .map(turso::Value::Text)
+            .collect();
+        stored_objectives = with_conn(s, |conn| {
+            let sql = sql.clone();
+            let params = params.clone();
+            async move {
+                let mut out = HashMap::new();
+                let mut rows = conn.query(&sql, params).await.map_err(upstream)?;
+                while let Some(row) = rows.next().await.map_err(upstream)? {
+                    let id: String = row.get(0).map_err(upstream)?;
+                    let objective_id =
+                        opt_string(row.get_value(1).map_err(upstream)?, "objective_id")?;
+                    out.insert(id, objective_id);
+                }
+                Ok(out)
+            }
+        })
+        .await?;
+    }
+    for lesson in &bundle.lessons {
+        for block in &lesson.content {
+            let ContentBlock::QuestionRef { question_id, .. } = block else {
+                continue;
+            };
+            let objective_id = bundle_question_ids
+                .get(question_id.as_str())
+                .and_then(|q| q.objective_id.as_deref())
+                .map(str::to_string)
+                .or_else(|| stored_objectives.get(question_id).cloned().flatten());
+            if let Some(objective_id) = objective_id {
+                if !lesson.objectives.iter().any(|o| o.id == objective_id) {
+                    return Err(AppError::BadRequest(format!(
+                        "lesson {} places question {} whose objective_id {} is not one of its objectives",
+                        lesson.id, question_id, objective_id
+                    )));
+                }
+            }
+        }
+    }
     let bundle_titles: HashMap<&str, String> = bundle
         .lessons
         .iter()
@@ -619,6 +885,54 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
             ],
         ));
     }
+    for question in &bundle.questions {
+        statements.push((
+            "INSERT INTO lesson_questions (id, kind, title, prompt, options, answer, answer_guidance, feedback, hint, objective_id, passage_id, worked_solution, provenance) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, prompt=excluded.prompt, options=excluded.options, answer=excluded.answer, answer_guidance=excluded.answer_guidance, feedback=excluded.feedback, hint=excluded.hint, objective_id=excluded.objective_id, passage_id=excluded.passage_id, worked_solution=excluded.worked_solution, provenance=excluded.provenance",
+            vec![
+                turso::Value::Text(question.id.clone()),
+                turso::Value::Text(lesson_question_kind_str(question.kind).to_string()),
+                opt_text(&question.title),
+                turso::Value::Text(
+                    serde_json::to_string(&question.prompt)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                ),
+                turso::Value::Text(
+                    serde_json::to_string(&question.options)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                ),
+                opt_json(&question.answer)?,
+                opt_json(&question.answer_guidance)?,
+                opt_json(&question.feedback)?,
+                opt_json(&question.hint)?,
+                opt_text(&question.objective_id),
+                opt_text(&question.passage_id),
+                opt_json(&question.worked_solution)?,
+                turso::Value::Text(
+                    serde_json::to_string(&question.provenance)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                ),
+            ],
+        ));
+    }
+    for passage in &bundle.passages {
+        statements.push((
+            "INSERT INTO lesson_passages (id, kind, title, author, text, provenance) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, author=excluded.author, text=excluded.text, provenance=excluded.provenance",
+            vec![
+                turso::Value::Text(passage.id.clone()),
+                turso::Value::Text(passage.kind.clone()),
+                opt_text(&passage.title),
+                opt_text(&passage.author),
+                turso::Value::Text(
+                    serde_json::to_string(&passage.text)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                ),
+                turso::Value::Text(
+                    serde_json::to_string(&passage.provenance)
+                        .map_err(|e| AppError::Internal(e.to_string()))?,
+                ),
+            ],
+        ));
+    }
     for (parent, mut links) in link_groups {
         links.sort_by_key(|link| link.order_index);
         let raw = raw_parent_refs(s, &parent).await?;
@@ -671,6 +985,149 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
         }
     }
     crate::store::write::execute_write_batch(s, statements).await
+}
+
+fn map_lesson_question(row: &turso::Row) -> Result<LessonQuestion, AppError> {
+    let kind_raw: String = row.get(1).map_err(upstream)?;
+    let kind = match kind_raw.as_str() {
+        "multiple_choice" => LessonQuestionKind::MultipleChoice,
+        "open_response" => LessonQuestionKind::OpenResponse,
+        "short_answer" => LessonQuestionKind::ShortAnswer,
+        other => {
+            return Err(AppError::Upstream(format!(
+                "lesson_questions.kind: unknown kind {other}"
+            )))
+        }
+    };
+    let prompt: String = row.get(3).map_err(upstream)?;
+    let options: String = row.get(4).map_err(upstream)?;
+    let provenance: String = row.get(12).map_err(upstream)?;
+    Ok(LessonQuestion {
+        id: row.get(0).map_err(upstream)?,
+        kind,
+        title: opt_string(
+            row.get_value(2).map_err(upstream)?,
+            "lesson_questions.title",
+        )?,
+        prompt: json_col(prompt, "lesson_questions.prompt")?,
+        options: json_col(options, "lesson_questions.options")?,
+        answer: opt_json_col(
+            row.get_value(5).map_err(upstream)?,
+            "lesson_questions.answer",
+        )?,
+        answer_guidance: opt_json_col(
+            row.get_value(6).map_err(upstream)?,
+            "lesson_questions.answer_guidance",
+        )?,
+        feedback: opt_json_col(
+            row.get_value(7).map_err(upstream)?,
+            "lesson_questions.feedback",
+        )?,
+        hint: opt_json_col(row.get_value(8).map_err(upstream)?, "lesson_questions.hint")?,
+        objective_id: opt_string(
+            row.get_value(9).map_err(upstream)?,
+            "lesson_questions.objective_id",
+        )?,
+        passage_id: opt_string(
+            row.get_value(10).map_err(upstream)?,
+            "lesson_questions.passage_id",
+        )?,
+        worked_solution: opt_json_col(
+            row.get_value(11).map_err(upstream)?,
+            "lesson_questions.worked_solution",
+        )?,
+        provenance: json_col(provenance, "lesson_questions.provenance")?,
+    })
+}
+
+fn map_lesson_passage(row: &turso::Row) -> Result<LessonPassage, AppError> {
+    let text: String = row.get(4).map_err(upstream)?;
+    let provenance: String = row.get(5).map_err(upstream)?;
+    Ok(LessonPassage {
+        id: row.get(0).map_err(upstream)?,
+        kind: row.get(1).map_err(upstream)?,
+        title: opt_string(row.get_value(2).map_err(upstream)?, "lesson_passages.title")?,
+        author: opt_string(
+            row.get_value(3).map_err(upstream)?,
+            "lesson_passages.author",
+        )?,
+        text: json_col(text, "lesson_passages.text")?,
+        provenance: json_col(provenance, "lesson_passages.provenance")?,
+    })
+}
+
+/// Batch lookup lesson questions by id, keyed by id. Ids that resolve to
+/// nothing are simply absent from the map; import validation is what keeps
+/// a served lesson from referencing a missing record.
+pub async fn get_lesson_questions(
+    s: &DbState,
+    ids: &[String],
+) -> Result<HashMap<String, LessonQuestion>, AppError> {
+    let mut unique_ids: Vec<String> = ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    unique_ids.sort();
+    unique_ids.dedup();
+    if unique_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; unique_ids.len()].join(",");
+    let sql = format!(
+        "SELECT id,kind,title,prompt,options,answer,answer_guidance,feedback,hint,objective_id,passage_id,worked_solution,provenance FROM lesson_questions WHERE id IN ({placeholders})"
+    );
+    let params: Vec<turso::Value> = unique_ids.into_iter().map(turso::Value::Text).collect();
+    with_conn(s, |conn| {
+        let sql = sql.clone();
+        let params = params.clone();
+        async move {
+            let mut rows = conn.query(&sql, params).await.map_err(upstream)?;
+            let mut out = HashMap::new();
+            while let Some(row) = rows.next().await.map_err(upstream)? {
+                let q = map_lesson_question(&row)?;
+                out.insert(q.id.clone(), q);
+            }
+            Ok(out)
+        }
+    })
+    .await
+}
+
+/// Batch lookup lesson passages by id, keyed by id.
+pub async fn get_lesson_passages(
+    s: &DbState,
+    ids: &[String],
+) -> Result<HashMap<String, LessonPassage>, AppError> {
+    let mut unique_ids: Vec<String> = ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    unique_ids.sort();
+    unique_ids.dedup();
+    if unique_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; unique_ids.len()].join(",");
+    let sql = format!(
+        "SELECT id,kind,title,author,text,provenance FROM lesson_passages WHERE id IN ({placeholders})"
+    );
+    let params: Vec<turso::Value> = unique_ids.into_iter().map(turso::Value::Text).collect();
+    with_conn(s, |conn| {
+        let sql = sql.clone();
+        let params = params.clone();
+        async move {
+            let mut rows = conn.query(&sql, params).await.map_err(upstream)?;
+            let mut out = HashMap::new();
+            while let Some(row) = rows.next().await.map_err(upstream)? {
+                let p = map_lesson_passage(&row)?;
+                out.insert(p.id.clone(), p);
+            }
+            Ok(out)
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -736,6 +1193,8 @@ mod tests {
             example_question_refs: Vec::new(),
             provenance: Default::default(),
             content_hash: String::new(),
+            questions: HashMap::new(),
+            passages: HashMap::new(),
         }
     }
 
@@ -838,6 +1297,8 @@ mod tests {
                 ),
             ],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("import");
         import_bundle(&s, &bundle)
@@ -1005,6 +1466,8 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("partial import");
 
@@ -1143,6 +1606,8 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         match import_bundle(&s, &bundle)
             .await
@@ -1203,6 +1668,8 @@ mod tests {
                 },
             ],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("import");
 
@@ -1318,6 +1785,8 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         import_bundle(&s, &topic_bundle).await.expect("topic link");
 
@@ -1332,6 +1801,8 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         match import_bundle(&s, &subtopic_bundle)
             .await
@@ -1404,6 +1875,8 @@ mod tests {
                 order_index: 1,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         import_bundle(&s, &bundle).await.expect("partial import");
 
@@ -1432,6 +1905,8 @@ mod tests {
                 order_index: 0,
             }],
             example_question_links: Vec::new(),
+            questions: Vec::new(),
+            passages: Vec::new(),
         };
         match import_bundle(&s, &bundle)
             .await
@@ -1439,6 +1914,208 @@ mod tests {
         {
             AppError::BadRequest(message) => {
                 assert!(message.contains("order_index below 1"), "{message}")
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    fn text(s: &str) -> RichText {
+        RichText {
+            text: s.to_string(),
+            inline: Vec::new(),
+        }
+    }
+
+    fn bundle_with_refs() -> LessonBundle {
+        let mut lesson = valid_lesson("lesson:refs", "physics", "Refs");
+        lesson.content.push(ContentBlock::PassageRef {
+            id: "b-passage".to_string(),
+            passage_id: "lp-1".to_string(),
+        });
+        lesson.content.push(ContentBlock::QuestionRef {
+            id: "b-question".to_string(),
+            question_id: "lq-1".to_string(),
+            presentation: Some("worked_example".to_string()),
+        });
+        LessonBundle {
+            lessons: vec![lesson],
+            topic_links: Vec::new(),
+            example_question_links: Vec::new(),
+            questions: vec![LessonQuestion {
+                id: "lq-1".to_string(),
+                kind: LessonQuestionKind::MultipleChoice,
+                title: None,
+                prompt: text("Pick one"),
+                options: vec![crate::core::models::Choice {
+                    id: "a".to_string(),
+                    text: text("Alpha"),
+                }],
+                answer: Some(LessonAnswer::Option(StudyCheckAnswer {
+                    option_id: "a".to_string(),
+                })),
+                answer_guidance: None,
+                feedback: None,
+                hint: None,
+                objective_id: None,
+                passage_id: Some("lp-1".to_string()),
+                worked_solution: None,
+                provenance: Default::default(),
+            }],
+            passages: vec![LessonPassage {
+                id: "lp-1".to_string(),
+                kind: "reading".to_string(),
+                title: Some("Stimulus".to_string()),
+                author: None,
+                text: text("Passage body"),
+                provenance: Default::default(),
+            }],
+        }
+    }
+
+    async fn seeded_state() -> DbState {
+        let s = db_state(replica().await);
+        let conn = conn_of(&s).await;
+        api_schema(&conn).await;
+        s
+    }
+
+    #[tokio::test]
+    async fn import_bundle_stores_lesson_questions_and_passages() {
+        let s = seeded_state().await;
+        import_bundle(&s, &bundle_with_refs())
+            .await
+            .expect("import");
+        import_bundle(&s, &bundle_with_refs())
+            .await
+            .expect("reimport is idempotent");
+
+        let questions = get_lesson_questions(&s, &["lq-1".to_string()])
+            .await
+            .expect("questions");
+        let question = questions.get("lq-1").expect("question present");
+        assert_eq!(question.kind, LessonQuestionKind::MultipleChoice);
+        assert_eq!(question.passage_id.as_deref(), Some("lp-1"));
+        let passages = get_lesson_passages(&s, &["lp-1".to_string()])
+            .await
+            .expect("passages");
+        assert_eq!(passages["lp-1"].text.text, "Passage body");
+
+        // The stored lesson still deserializes its reference blocks.
+        let lesson = get_lesson(&s, "lesson:refs")
+            .await
+            .expect("lesson read")
+            .expect("lesson present");
+        assert!(lesson.content.iter().any(
+            |b| matches!(b, ContentBlock::QuestionRef { question_id, .. } if question_id == "lq-1")
+        ));
+    }
+
+    #[tokio::test]
+    async fn import_bundle_rejects_unknown_lesson_refs() {
+        let s = seeded_state().await;
+        let mut bundle = bundle_with_refs();
+        bundle.questions.clear();
+        bundle.passages.clear();
+        for lesson in &mut bundle.lessons {
+            lesson
+                .content
+                .retain(|b| !matches!(b, ContentBlock::PassageRef { .. }));
+        }
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("refs to absent records must fail")
+        {
+            AppError::BadRequest(message) => {
+                assert!(message.contains("unknown question lq-1"), "{message}")
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn import_bundle_accepts_a_v2_shaped_lesson() {
+        let s = seeded_state().await;
+        let mut bundle = bundle_with_refs();
+        // Strip the lesson to the v2 shape: an opening, teaching prose, and
+        // reference placements — no inline example, checks, or summary.
+        let lesson = &mut bundle.lessons[0];
+        lesson.content = vec![
+            ContentBlock::Opening {
+                id: "opening".to_string(),
+                anchor: OpeningAnchor::Scenario,
+                heading: "Start".to_string(),
+                text: text("Intro"),
+            },
+            ContentBlock::Paragraph {
+                id: "p1".to_string(),
+                text: text("Teaching prose"),
+            },
+            ContentBlock::PassageRef {
+                id: "b-passage".to_string(),
+                passage_id: "lp-1".to_string(),
+            },
+            ContentBlock::QuestionRef {
+                id: "b-question".to_string(),
+                question_id: "lq-1".to_string(),
+                presentation: Some("worked_example".to_string()),
+            },
+        ];
+        lesson.checks.clear();
+        lesson.summary.clear();
+        import_bundle(&s, &bundle)
+            .await
+            .expect("v2-shaped lesson imports");
+        let stored = get_lesson(&s, "lesson:refs")
+            .await
+            .expect("lesson read")
+            .expect("lesson present");
+        assert!(stored.checks.is_empty());
+        assert!(stored.summary.is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_bundle_rejects_unknown_question_ref_presentation() {
+        let s = seeded_state().await;
+        let mut bundle = bundle_with_refs();
+        for lesson in &mut bundle.lessons {
+            for block in &mut lesson.content {
+                if let ContentBlock::QuestionRef { presentation, .. } = block {
+                    *presentation = Some("pop_quiz".to_string());
+                }
+            }
+        }
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("unknown presentation must fail at import")
+        {
+            AppError::BadRequest(message) => {
+                assert!(
+                    message.contains("unknown presentation pop_quiz"),
+                    "{message}"
+                )
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn import_bundle_rejects_question_with_unknown_passage() {
+        let s = seeded_state().await;
+        let mut bundle = bundle_with_refs();
+        bundle.passages.clear();
+        // Remove the placed passage_ref so only the question's passage_id
+        // is under test.
+        for lesson in &mut bundle.lessons {
+            lesson
+                .content
+                .retain(|b| !matches!(b, ContentBlock::PassageRef { .. }));
+        }
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("question passage_id must resolve")
+        {
+            AppError::BadRequest(message) => {
+                assert!(message.contains("unknown passage lp-1"), "{message}")
             }
             other => panic!("expected BadRequest, got {other:?}"),
         }

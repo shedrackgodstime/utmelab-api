@@ -90,7 +90,7 @@ pub(crate) fn opt_string(v: turso::Value, col: &'static str) -> Result<Option<St
     }
 }
 
-fn opt_json_col<T: serde::de::DeserializeOwned>(
+pub(crate) fn opt_json_col<T: serde::de::DeserializeOwned>(
     v: turso::Value,
     col: &'static str,
 ) -> Result<Option<T>, AppError> {

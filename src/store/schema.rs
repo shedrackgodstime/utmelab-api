@@ -33,6 +33,8 @@ pub(crate) const DDL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, target_type TEXT NOT NULL, target_id TEXT NOT NULL, reporter TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT, created_at INTEGER NOT NULL, UNIQUE(reporter, target_type, target_id, reason))",
     "CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'published', title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '{}', subject TEXT NOT NULL, level TEXT NOT NULL DEFAULT '', estimated_minutes INTEGER NOT NULL DEFAULT 0, objectives TEXT NOT NULL DEFAULT '[]', content TEXT NOT NULL DEFAULT '[]', checks TEXT NOT NULL DEFAULT '[]', misconceptions TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '[]', example_question_refs TEXT NOT NULL DEFAULT '[]', provenance TEXT NOT NULL DEFAULT '{}', content_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
     "CREATE TABLE IF NOT EXISTS theory_questions (id TEXT PRIMARY KEY, exam TEXT NOT NULL, subject TEXT NOT NULL, year INTEGER NOT NULL, paper INTEGER NOT NULL DEFAULT 2, section TEXT NOT NULL, question_number TEXT NOT NULL, topic_slug TEXT NOT NULL, subtopic_slug TEXT, total_marks INTEGER NOT NULL, stem TEXT NOT NULL, diagram_url TEXT, sub_parts TEXT NOT NULL DEFAULT '[]', formulation_bridge TEXT NOT NULL DEFAULT '[]', marking_methods TEXT NOT NULL DEFAULT '[]', diagram_rubric TEXT, penalties TEXT NOT NULL DEFAULT '[]', examiner_report TEXT NOT NULL, content_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+    "CREATE TABLE IF NOT EXISTS lesson_questions (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, prompt TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]', answer TEXT, answer_guidance TEXT, feedback TEXT, hint TEXT, objective_id TEXT, passage_id TEXT, worked_solution TEXT, provenance TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+    "CREATE TABLE IF NOT EXISTS lesson_passages (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, author TEXT, text TEXT NOT NULL, provenance TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
 ];
 
 /// Indexes the API owns. Kept out of [`DDL`] because that list is the table
@@ -141,6 +143,28 @@ pub const READ_SHAPES: &[(&str, &[&str])] = &[
             "detail",
             "created_at",
         ],
+    ),
+    (
+        "lesson_questions",
+        &[
+            "id",
+            "kind",
+            "title",
+            "prompt",
+            "options",
+            "answer",
+            "answer_guidance",
+            "feedback",
+            "hint",
+            "objective_id",
+            "passage_id",
+            "worked_solution",
+            "provenance",
+        ],
+    ),
+    (
+        "lesson_passages",
+        &["id", "kind", "title", "author", "text", "provenance"],
     ),
     (
         "theory_questions",

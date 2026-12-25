@@ -4217,6 +4217,88 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A placed reference to an independent lesson question record.\nThe question body lives in `questions` on the lesson response;\nthis block only marks the authored position.",
+            "required": [
+              "id",
+              "question_id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "presentation": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "How the placement presents the question. `worked_example`\nshows the worked solution as teaching; absent is practice.\nImport validates the vocabulary; the wire stays a string so\na future value keeps serving."
+              },
+              "question_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "question_ref"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A placed reference to an independent lesson passage record.",
+            "required": [
+              "id",
+              "passage_id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "passage_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "passage_ref"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A mathematical expression rendered as display math.",
+            "required": [
+              "id",
+              "expression",
+              "type"
+            ],
+            "properties": {
+              "display_mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expression": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "math"
+                ]
+              }
+            }
           }
         ],
         "description": "Discriminated content block in section teaching text."
@@ -4731,8 +4813,28 @@
               "$ref": "#/components/schemas/LearningObjective"
             }
           },
+          "passages": {
+            "type": "object",
+            "description": "Passage records resolved from `passage_ref` blocks and from\n`passage_id` on the resolved questions, keyed by passage id.\nFilled at serve time, never stored.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LessonPassage"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
+          },
+          "questions": {
+            "type": "object",
+            "description": "Question records resolved from this lesson's `question_ref`\nblocks, keyed by question id. Filled at serve time, never stored.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LessonQuestion"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "status": {
             "type": "string",
@@ -4751,6 +4853,161 @@
             "type": "string"
           }
         }
+      },
+      "LessonAnswer": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/StudyCheckAnswer"
+          },
+          {
+            "$ref": "#/components/schemas/RichText"
+          }
+        ],
+        "description": "The authored answer of a lesson question: a choice names an option\nid, a short answer may carry expected text instead."
+      },
+      "LessonPassage": {
+        "type": "object",
+        "description": "An exam-neutral passage authored for lesson content: the same\nstimulus role as a bank `Passage`, without exam ownership. Lessons\nplace it by id through `passage_ref` blocks, and lesson questions\nreference it through `passage_id`.",
+        "required": [
+          "id",
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "text": {
+            "$ref": "#/components/schemas/RichText"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LessonQuestion": {
+        "type": "object",
+        "description": "An exam-neutral question authored for lesson content. It is not a\nbank `Question`: no exam, year, or paper owns it, and its response\nkind may be open or short answer rather than only choice. Lesson\ncontent places it by id through `question_ref` blocks.",
+        "required": [
+          "id",
+          "kind",
+          "prompt"
+        ],
+        "properties": {
+          "answer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LessonAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answer_guidance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RichText",
+                "description": "Guidance for an open response; never a fabricated answer key."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RichText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RichText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LessonQuestionKind"
+          },
+          "objective_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Learning objective this question supports, when known."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            }
+          },
+          "passage_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stimulus this question uses, resolved through `lesson_passages`."
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/RichText"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worked_solution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkedSolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "LessonQuestionKind": {
+        "type": "string",
+        "description": "The response forms a lesson-authored question can take. Bank\nquestions are choice items only; a lesson question may ask for an\nopen or short written response, so the kind is data.",
+        "enum": [
+          "multiple_choice",
+          "open_response",
+          "short_answer"
+        ]
       },
       "MarkingMethod": {
         "type": "object",
@@ -7211,6 +7468,24 @@
             "format": "int32",
             "description": "Marks the board gives this topic. Zero means \"not published\",\nnever \"worth nothing\". A fabricated weight would reach\nconsumers as a fact.",
             "minimum": 0
+          }
+        }
+      },
+      "WorkedSolution": {
+        "type": "object",
+        "description": "The worked walkthrough kept on a question placed as a teaching\nexample: steps plus the final answer, served with the question.",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/RichText"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkedStep"
+            }
           }
         }
       },

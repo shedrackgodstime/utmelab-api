@@ -309,6 +309,75 @@ question references may be empty when the source does not provide them.
 Checks are lesson content. They are not exam questions and do not create a
 learner attempt or score in the Content API.
 
+### Lesson questions and passages
+
+A lesson may place exam-neutral question and passage records inside its
+`content` flow. These records are authored for lessons: they carry no exam,
+year, or paper identity, and they are distinct from the exam-owned `questions`
+and `passages` of section 5 and 6.
+
+Two content block types place them, in authored order:
+
+```json
+{"id": "block:stimulus", "type": "passage_ref", "passage_id": "lesson-passage:library"}
+{"id": "block:q1", "type": "question_ref", "question_id": "lesson-question:when-open",
+ "presentation": "worked_example"}
+```
+
+`question_ref.presentation` is optional. `worked_example` is the only defined
+value today: it marks the placement as teaching, so the question's
+`worked_solution` is part of the lesson. Absent `presentation` marks
+practice. Import rejects any other value; the field stays a string on the
+wire so a future value keeps serving rather than breaking deserialization.
+The block carries only ids and position; the record body never lives inside
+`content`.
+
+`GET /api/v1/lessons/{id}` resolves every placed id into two maps on the
+lesson response, keyed by record id:
+
+```json
+{
+  "questions": {
+    "lesson-question:when-open": {
+      "id": "lesson-question:when-open",
+      "kind": "multiple_choice",
+      "prompt": {"text": "When was the library first open?", "inline": []},
+      "options": [{"id": "a", "text": {"text": "Two until four", "inline": []}}],
+      "answer": {"option_id": "a"},
+      "passage_id": "lesson-passage:library",
+      "worked_solution": {"answer": {"text": "...", "inline": []}}
+    }
+  },
+  "passages": {
+    "lesson-passage:library": {
+      "id": "lesson-passage:library",
+      "kind": "reading",
+      "title": "Akinola Community Library",
+      "text": {"text": "...", "inline": []}
+    }
+  }
+}
+```
+
+A question's own `passage_id` resolves into the same `passages` map, so one
+stimulus serves a `passage_ref` placement and every question that uses it.
+Both maps are omitted when a lesson places no references. Consumers render
+`content` in order and substitute each ref block with the record found under
+its id in the matching map.
+
+Lesson question `kind` is `multiple_choice`, `open_response`, or
+`short_answer`. `answer` is either `{"option_id": "..."}` for a choice or
+free `RichText` for a short answer; open responses carry `answer_guidance`
+instead of a key. `worked_solution` holds the teaching walkthrough. Answers
+and guidance are served with the record under the same rules as `checks`
+today: the API returns the authored payload and consumers decide when to
+reveal it.
+
+Import validates every reference: a `question_ref` or `passage_ref` id, and a
+question's `passage_id`, must name a record in the same bundle or an
+already-stored lesson record. An unresolved id rejects the import; it is
+never dropped or inlined.
+
 ## 5. Questions
 
 A question is exam-owned assessment content. It is tagged to the syllabus
@@ -369,13 +438,17 @@ resolve the passage separately or through an explicitly expanded response.
 ```text
 syllabus topic → lesson_refs
 lesson → example_question_refs
+lesson content → question_ref / passage_ref (exam-neutral records)
+lesson question → passage_id (exam-neutral passage)
 topic → questions
-question → passage_id
+question → passage_id (exam-owned passage)
 ```
 
 Lessons reference only the questions they intentionally demonstrate. A topic
 owns the complete question set; consumers should use topic-based question
-filters for independent practice.
+filters for independent practice. Lesson-placed questions and passages are
+lesson-authored records resolved inside the lesson response; they never join
+the exam-owned question or passage tables.
 
 ## 8. Endpoints
 

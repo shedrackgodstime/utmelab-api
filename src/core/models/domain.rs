@@ -221,6 +221,88 @@ pub struct Passage {
     pub text: RichText,
 }
 
+/// The response forms a lesson-authored question can take. Bank
+/// questions are choice items only; a lesson question may ask for an
+/// open or short written response, so the kind is data.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LessonQuestionKind {
+    MultipleChoice,
+    OpenResponse,
+    ShortAnswer,
+}
+
+/// The authored answer of a lesson question: a choice names an option
+/// id, a short answer may carry expected text instead.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum LessonAnswer {
+    Option(StudyCheckAnswer),
+    Text(RichText),
+}
+
+/// The worked walkthrough kept on a question placed as a teaching
+/// example: steps plus the final answer, served with the question.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct WorkedSolution {
+    #[serde(default)]
+    pub steps: Vec<WorkedStep>,
+    pub answer: RichText,
+}
+
+/// An exam-neutral question authored for lesson content. It is not a
+/// bank `Question`: no exam, year, or paper owns it, and its response
+/// kind may be open or short answer rather than only choice. Lesson
+/// content places it by id through `question_ref` blocks.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct LessonQuestion {
+    pub id: String,
+    pub kind: LessonQuestionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub prompt: RichText,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<LessonAnswer>,
+    /// Guidance for an open response; never a fabricated answer key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_guidance: Option<RichText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<RichText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<RichText>,
+    /// Learning objective this question supports, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective_id: Option<String>,
+    /// Stimulus this question uses, resolved through `lesson_passages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_solution: Option<WorkedSolution>,
+    #[serde(default)]
+    pub provenance: Provenance,
+}
+
+/// An exam-neutral passage authored for lesson content: the same
+/// stimulus role as a bank `Passage`, without exam ownership. Lessons
+/// place it by id through `passage_ref` blocks, and lesson questions
+/// reference it through `passage_id`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct LessonPassage {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    pub text: RichText,
+    #[serde(default)]
+    pub provenance: Provenance,
+}
+
 /// One exam as stored. Facts live here, not scattered across call sites.
 ///
 /// `status` is a passthrough string (`live` | `planned` | `retired`
@@ -406,6 +488,15 @@ pub struct Lesson {
     pub provenance: Provenance,
     #[serde(default)]
     pub content_hash: String,
+    /// Question records resolved from this lesson's `question_ref`
+    /// blocks, keyed by question id. Filled at serve time, never stored.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub questions: std::collections::HashMap<String, LessonQuestion>,
+    /// Passage records resolved from `passage_ref` blocks and from
+    /// `passage_id` on the resolved questions, keyed by passage id.
+    /// Filled at serve time, never stored.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub passages: std::collections::HashMap<String, LessonPassage>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -617,6 +708,31 @@ pub enum ContentBlock {
         question: RichText,
         options: Vec<Choice>,
         answer: String,
+    },
+    /// A placed reference to an independent lesson question record.
+    /// The question body lives in `questions` on the lesson response;
+    /// this block only marks the authored position.
+    QuestionRef {
+        id: String,
+        question_id: String,
+        /// How the placement presents the question. `worked_example`
+        /// shows the worked solution as teaching; absent is practice.
+        /// Import validates the vocabulary; the wire stays a string so
+        /// a future value keeps serving.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presentation: Option<String>,
+    },
+    /// A placed reference to an independent lesson passage record.
+    PassageRef {
+        id: String,
+        passage_id: String,
+    },
+    /// A mathematical expression rendered as display math.
+    Math {
+        id: String,
+        expression: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_mode: Option<String>,
     },
 }
 

@@ -237,6 +237,38 @@ pub fn validate_content_block(block: &ContentBlock) -> Result<(), AppError> {
                 )));
             }
         }
+        ContentBlock::QuestionRef {
+            id, question_id, ..
+        } => {
+            if id.trim().is_empty() {
+                return Err(AppError::Internal("question_ref missing id".into()));
+            }
+            if question_id.trim().is_empty() {
+                return Err(AppError::Internal(format!(
+                    "question_ref {id} has empty question_id"
+                )));
+            }
+        }
+        ContentBlock::PassageRef { id, passage_id } => {
+            if id.trim().is_empty() {
+                return Err(AppError::Internal("passage_ref missing id".into()));
+            }
+            if passage_id.trim().is_empty() {
+                return Err(AppError::Internal(format!(
+                    "passage_ref {id} has empty passage_id"
+                )));
+            }
+        }
+        ContentBlock::Math { id, expression, .. } => {
+            if id.trim().is_empty() {
+                return Err(AppError::Internal("math missing id".into()));
+            }
+            if expression.trim().is_empty() {
+                return Err(AppError::Internal(format!(
+                    "math {id} has empty expression"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -271,25 +303,21 @@ pub fn validate_lesson(lesson: &Lesson) -> Result<(), AppError> {
             lesson.id
         )));
     }
-    if !lesson
-        .content
-        .iter()
-        .any(|block| matches!(block, ContentBlock::Example { .. }))
-    {
+    // A lesson must contain at least one question-bearing element: an
+    // inline example/question, a `question_ref` placement, or a check.
+    // Worked examples and summaries are authored choices, not mandates —
+    // v2 lessons place questions as references and may omit either.
+    let has_question_content = lesson.content.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Example { .. }
+                | ContentBlock::Question { .. }
+                | ContentBlock::QuestionRef { .. }
+        )
+    }) || !lesson.checks.is_empty();
+    if !has_question_content {
         return Err(AppError::BadRequest(format!(
-            "lesson {} must contain a worked example",
-            lesson.id
-        )));
-    }
-    if lesson.checks.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "lesson {} must contain at least one check",
-            lesson.id
-        )));
-    }
-    if lesson.summary.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "lesson {} must contain a summary",
+            "lesson {} must contain a question, worked example, or check",
             lesson.id
         )));
     }
@@ -407,7 +435,40 @@ pub fn resolve_content_block(block: &mut ContentBlock, media_base_url: &str) {
         ContentBlock::Question { question, .. } => {
             resolve_rich_text(question, media_base_url);
         }
+        // Reference blocks carry ids only; the resolved records get their
+        // own media pass in `resolve_lesson_question`/`resolve_lesson_passage`.
+        ContentBlock::QuestionRef { .. }
+        | ContentBlock::PassageRef { .. }
+        | ContentBlock::Math { .. } => {}
     }
+}
+
+/// Resolve media inside every rich-text field of a lesson question.
+pub fn resolve_lesson_question(q: &mut super::models::LessonQuestion, media_base_url: &str) {
+    resolve_rich_text(&mut q.prompt, media_base_url);
+    for option in &mut q.options {
+        resolve_rich_text(&mut option.text, media_base_url);
+    }
+    if let Some(super::models::LessonAnswer::Text(text)) = &mut q.answer {
+        resolve_rich_text(text, media_base_url);
+    }
+    if let Some(guidance) = &mut q.answer_guidance {
+        resolve_rich_text(guidance, media_base_url);
+    }
+    if let Some(feedback) = &mut q.feedback {
+        resolve_rich_text(feedback, media_base_url);
+    }
+    if let Some(hint) = &mut q.hint {
+        resolve_rich_text(hint, media_base_url);
+    }
+    if let Some(solution) = &mut q.worked_solution {
+        resolve_rich_text(&mut solution.answer, media_base_url);
+    }
+}
+
+/// Resolve media inside a lesson passage's text.
+pub fn resolve_lesson_passage(p: &mut super::models::LessonPassage, media_base_url: &str) {
+    resolve_rich_text(&mut p.text, media_base_url);
 }
 
 /// Present one novel quiz row. Same withholding contract as [`render`];
