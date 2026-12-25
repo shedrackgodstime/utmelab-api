@@ -1,6 +1,11 @@
 use utmelab_api::{config::Config, store};
 
 pub fn run(args: &[String]) -> Option<i32> {
+    // Sync failures inside store calls are reported through tracing; without
+    // a subscriber they vanish and one-shot commands fail silently.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
     let command = args.first().map(String::as_str)?;
     let exit_code = match command {
         "seed-admin" => seed_admin_cmd(
@@ -14,6 +19,98 @@ pub fn run(args: &[String]) -> Option<i32> {
         _ => return None,
     };
     Some(exit_code)
+}
+
+/// One `pull_now` call against the admin MCP surface: initialize, then the
+/// tool call. Returns the tool's stdout on success. Importers run this after
+/// pushing so fresh content is served immediately instead of waiting for the
+/// server's next pull cycle.
+fn admin_pull_now(base_url: &str, api_key: &str) -> Result<String, String> {
+    let url = format!("{}/mcp/admin", base_url.trim_end_matches('/'));
+    let initialize = std::process::Command::new("curl")
+        .args([
+            "--fail-with-body",
+            "--silent",
+            "--show-error",
+            "--request",
+            "POST",
+            "--header",
+            "content-type: application/json",
+            "--header",
+            "accept: application/json, text/event-stream",
+            "--header",
+        ])
+        .arg(format!("x-api-key: {api_key}"))
+        .args(["--data-raw", r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"utmelab-cli","version":"0.0.1"}}}"#])
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("admin pull request failed: {e}"))?;
+    if !initialize.status.success() {
+        return Err(format!(
+            "admin MCP initialize failed: {}",
+            String::from_utf8_lossy(&initialize.stderr)
+        ));
+    }
+    let output = std::process::Command::new("curl")
+        .args([
+            "--fail-with-body",
+            "--silent",
+            "--show-error",
+            "--request",
+            "POST",
+            "--header",
+            "content-type: application/json",
+            "--header",
+            "accept: application/json, text/event-stream",
+            "--header",
+        ])
+        .arg(format!("x-api-key: {api_key}"))
+        .args(["--data-raw", r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pull_now","arguments":{}}}"#])
+        .arg(url)
+        .output()
+        .map_err(|e| format!("admin pull request failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "admin pull failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Resolve where `pull_now` should land after an import: an explicit
+/// `UTMELAB_API_BASE_URL`, then `SERVER_URL_PROD` (local runs against the
+/// production replica), then the configured `SERVER_URL`.
+fn import_pull_target(cfg: &Config) -> Option<(String, String)> {
+    let api_key = std::env::var("UTMELAB_ADMIN_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())?;
+    let base_url = std::env::var("UTMELAB_API_BASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| {
+            std::env::var("SERVER_URL_PROD")
+                .ok()
+                .filter(|u| !u.trim().is_empty())
+        })
+        .unwrap_or_else(|| cfg.server_url.clone());
+    Some((base_url, api_key))
+}
+
+/// Best-effort post-import pull. A failure here never fails the import: the
+/// content is already committed locally and pushed to cloud; this only
+/// shortens the serve delay.
+fn pull_after_import(cfg: &Config, what: &str) {
+    let Some((base_url, api_key)) = import_pull_target(cfg) else {
+        eprintln!(
+            "note: UTMELAB_ADMIN_API_KEY unset; {what} will appear on the server's next pull"
+        );
+        return;
+    };
+    match admin_pull_now(&base_url, &api_key) {
+        Ok(out) => println!("server pull triggered: {out}"),
+        Err(e) => eprintln!("warning: import pushed but server pull failed: {e}"),
+    }
 }
 
 fn admin_pull_cmd(base_url: String) -> i32 {
@@ -32,74 +129,16 @@ fn admin_pull_cmd(base_url: String) -> i32 {
             return 2;
         }
     };
-    let url = format!("{}/mcp/admin", base_url.trim_end_matches('/'));
-    let initialize = match std::process::Command::new("curl")
-        .args([
-            "--fail-with-body",
-            "--silent",
-            "--show-error",
-            "--request",
-            "POST",
-            "--header",
-            "content-type: application/json",
-            "--header",
-            "accept: application/json, text/event-stream",
-            "--header",
-        ])
-        .arg(format!("x-api-key: {api_key}"))
-        .args(["--data-raw", r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"utmelab-cli","version":"0.0.1"}}}"#])
-        .arg(&url)
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => {
-            eprintln!("admin pull request failed: {error}");
-            return 1;
+    match admin_pull_now(&base_url, &api_key) {
+        Ok(out) => {
+            println!("admin pull completed: {out}");
+            0
         }
-    };
-    if !initialize.status.success() {
-        eprint!(
-            "admin MCP initialize failed: {}",
-            String::from_utf8_lossy(&initialize.stderr)
-        );
-        return 1;
-    }
-    let output = match std::process::Command::new("curl")
-        .args([
-            "--fail-with-body",
-            "--silent",
-            "--show-error",
-            "--request",
-            "POST",
-            "--header",
-            "content-type: application/json",
-            "--header",
-            "accept: application/json, text/event-stream",
-            "--header",
-        ])
-        .arg(format!("x-api-key: {api_key}"))
-        .args(["--data-raw", r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pull_now","arguments":{}}}"#])
-        .arg(url)
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => {
-            eprintln!("admin pull request failed: {error}");
-            return 1;
+        Err(e) => {
+            eprintln!("{e}");
+            1
         }
-    };
-    if !output.status.success() {
-        eprint!(
-            "admin pull failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return 1;
     }
-    println!(
-        "admin pull completed: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    0
 }
 
 fn seed_admin_cmd(username: String, role: String) -> i32 {
@@ -205,6 +244,7 @@ fn import_lessons_cmd(path_str: String) -> i32 {
             Ok(count) => match store::sync::push_db(&db, &cfg).await {
                 Ok(()) => {
                     println!("imported and pushed {count} lesson records from {path_str}");
+                    pull_after_import(&cfg, "imported lessons");
                     0
                 }
                 Err(e) => {
@@ -312,6 +352,7 @@ fn import_theory_cmd(path_str: String) -> i32 {
             Ok(count) => match store::sync::push_db(&db, &cfg).await {
                 Ok(()) => {
                     println!("imported and pushed {count} theory questions from {path_str}");
+                    pull_after_import(&cfg, "imported theory questions");
                     0
                 }
                 Err(e) => {
