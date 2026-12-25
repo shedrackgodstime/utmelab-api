@@ -1,12 +1,25 @@
 use utmelab_api::{config::Config, store};
 
 pub fn run(args: &[String]) -> Option<i32> {
+    let command = args.first().map(String::as_str)?;
+    if !matches!(
+        command,
+        "seed-admin"
+            | "import-theory"
+            | "import-lessons"
+            | "reset-lessons"
+            | "clean-content-schema"
+            | "admin-pull"
+    ) {
+        return None;
+    }
     // Sync failures inside store calls are reported through tracing; without
-    // a subscriber they vanish and one-shot commands fail silently.
+    // a subscriber they vanish and one-shot commands fail silently. Only
+    // install for CLI commands: the server path sets its own subscriber in
+    // init_logging and a second set_global_default panics.
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .try_init();
-    let command = args.first().map(String::as_str)?;
     let exit_code = match command {
         "seed-admin" => seed_admin_cmd(
             args.get(1).cloned().unwrap_or_default(),
