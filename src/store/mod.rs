@@ -218,9 +218,45 @@ async fn backoff(attempt: u32) {
 pub(crate) fn upstream<E: std::error::Error + 'static>(e: E) -> AppError {
     if is_contention(&e) {
         AppError::DbContended
+    } else if is_corruption(&e) {
+        AppError::DbCorrupt(e.to_string())
     } else {
         AppError::Upstream(e.to_string())
     }
+}
+
+/// Local-storage corruption is typed on the engine error (`Corrupt`,
+/// `NotAdb`), including inside batch wrappers. Anything else — a remote
+/// failure, a conversion problem — is not corruption and must not trigger a
+/// replica rebuild.
+fn is_corruption(e: &(dyn std::error::Error + 'static)) -> bool {
+    let Some(err) = e.downcast_ref::<turso::Error>() else {
+        return false;
+    };
+    match err {
+        turso::Error::Corrupt(_) | turso::Error::NotAdb(_) => true,
+        turso::Error::BatchStatementFailed { error, .. }
+        | turso::Error::BatchRollbackFailed { error, .. } => is_corruption(error.as_ref()),
+        _ => false,
+    }
+}
+
+/// Ask the sync supervisor to rebuild the replica after an engine-reported
+/// corruption. The request is spawned rather than awaited: write paths call
+/// this while holding the write mutex, and the resync must take that same
+/// mutex to drain first — awaiting here would deadlock. Detached command
+/// states have no supervisor; the flag is set and ignored, which is correct
+/// — a CLI run should fail loudly, not silently rebuild.
+pub(crate) fn flag_replica_corrupt(s: &DbState, e: &AppError) {
+    if !matches!(e, AppError::DbCorrupt(_)) || s.sync.resync_pending() {
+        return;
+    }
+    let s = s.clone();
+    tokio::spawn(async move {
+        if let Err(error) = crate::store::sync::request_corruption_resync(&s).await {
+            tracing::warn!(error = %error, "corruption resync request failed");
+        }
+    });
 }
 
 /// Contention is only meaningful for an engine error; a serde or IO error is
@@ -271,7 +307,10 @@ where
         };
         match outcome {
             Ok(v) => return Ok(v),
-            Err(e) if !is_busy(&e) => return Err(e),
+            Err(e) if !is_busy(&e) => {
+                flag_replica_corrupt(s, &e);
+                return Err(e);
+            }
             Err(_) if attempt >= RETRIES => return Err(AppError::DbSaturated),
             Err(_) => {
                 attempt += 1;
@@ -430,6 +469,49 @@ mod tests {
             upstream(turso::Error::Error("no such table: x".to_string())),
             AppError::Upstream(_)
         ));
+    }
+
+    #[test]
+    fn upstream_classifies_engine_corruption_by_variant() {
+        assert!(matches!(
+            upstream(turso::Error::Corrupt("Invalid Blob value".to_string())),
+            AppError::DbCorrupt(_)
+        ));
+        assert!(matches!(
+            upstream(turso::Error::NotAdb("file is not a database".to_string())),
+            AppError::DbCorrupt(_)
+        ));
+        // Corruption inside a batch wrapper still classifies.
+        assert!(matches!(
+            upstream(turso::Error::BatchStatementFailed {
+                index: 0,
+                error: Box::new(turso::Error::Corrupt("bad page".to_string())),
+                results: Vec::new(),
+            }),
+            AppError::DbCorrupt(_)
+        ));
+        // A plain engine error is not corruption.
+        assert!(matches!(
+            upstream(turso::Error::Error("no such table: x".to_string())),
+            AppError::Upstream(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_read_requests_a_replica_rebuild() {
+        let s = db_state(replica().await);
+        assert!(!s.sync.resync_pending());
+        let outcome = with_conn(&s, |_conn| async {
+            Err::<(), AppError>(AppError::DbCorrupt("Invalid Blob value".to_string()))
+        })
+        .await;
+        assert!(matches!(outcome, Err(AppError::DbCorrupt(_))));
+        // The resync request is spawned; give it a moment to take the lock.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            s.sync.resync_pending(),
+            "corruption must ask the supervisor to rebuild the replica"
+        );
     }
 
     #[test]

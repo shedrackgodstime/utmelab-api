@@ -46,12 +46,53 @@ async fn build(cfg: &Config, policy: &SyncPolicy) -> Result<SyncDb, SyncError> {
         .bootstrap_if_empty(true)
         .build();
     match tokio::time::timeout(policy.budgets.build.duration(), future).await {
-        Ok(Ok(db)) => Ok(std::sync::Arc::new(db)),
+        Ok(Ok(db)) => {
+            let db = std::sync::Arc::new(db);
+            // A replica that builds but carries corrupt pages would serve
+            // engine errors forever; check integrity before it is allowed
+            // to. Failure classifies as local storage so the opener
+            // quarantines and rebuilds, and a staged resync rejects it.
+            quick_check(&db, policy).await?;
+            Ok(db)
+        }
         Ok(Err(error)) => Err(SyncError::new(
             policy::classify_engine(&error),
             error.to_string(),
         )),
         Err(_) => Err(SyncError::timeout("build", policy.budgets.build)),
+    }
+}
+
+/// `PRAGMA quick_check` on a freshly built replica. Page-level corruption
+/// does not always fail the build or the header check; this is the gate
+/// that keeps a bad file from ever being served.
+async fn quick_check(db: &SyncDb, policy: &SyncPolicy) -> Result<(), SyncError> {
+    let check = async {
+        let conn = db.connect().await?;
+        let mut rows = conn.query("PRAGMA quick_check", ()).await?;
+        let mut problems = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let text: String = row.get(0).unwrap_or_default();
+            if !text.eq_ignore_ascii_case("ok") {
+                problems.push(text);
+                if problems.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(turso::Error::Corrupt(format!(
+                "replica corrupt: failed quick_check: {}",
+                problems.join("; ")
+            )))
+        }
+    };
+    match tokio::time::timeout(policy.budgets.verify.duration(), check).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(SyncError::new(ErrorClass::LocalStorage, error.to_string())),
+        Err(_) => Err(SyncError::timeout("quick_check", policy.budgets.verify)),
     }
 }
 
@@ -66,6 +107,8 @@ fn should_quarantine_replica(error: &SyncError) -> bool {
         "notadb",
         "malformed",
         "invalid database",
+        "invalid blob",
+        "invalid text",
     ]
     .iter()
     .any(|needle| message.contains(needle))
@@ -1291,6 +1334,26 @@ pub async fn request_resync(probe: &DbState) -> Result<bool, crate::error::AppEr
         pending_operations = probe.sync.health().pending_operations,
         pending_bytes = probe.sync.health().pending_bytes,
         "operator requested a drain-first staged full replica rebuild"
+    );
+    Ok(true)
+}
+
+/// Automatic replica rebuild after the engine reports local corruption.
+/// Unlike the operator resync this ignores `SYNC_RESYNC_ENABLED`: a corrupt
+/// replica cannot serve correct data, so healing is mandatory, not a
+/// preference. The drain-first discipline is unchanged — the write lock is
+/// taken so in-flight commits are recorded before the staged swap.
+pub async fn request_corruption_resync(probe: &DbState) -> Result<bool, crate::error::AppError> {
+    let _guard = probe.write_mutex.lock().await;
+    if !probe.sync.request_resync() {
+        return Ok(false);
+    }
+    tracing::error!(
+        event = "sync_corruption_resync_requested",
+        epoch = probe.sync.resync_epoch(),
+        pending_operations = probe.sync.health().pending_operations,
+        pending_bytes = probe.sync.health().pending_bytes,
+        "engine reported replica corruption; staged rebuild requested"
     );
     Ok(true)
 }

@@ -303,11 +303,21 @@ topic links stable while giving consumers a precise cache/integrity key.
 ```
 
 Required lesson fields are `id`, `title`, `subject`, `content`, and
-`provenance`. Objectives, checks, examples, misconceptions, summaries, and
-question references may be empty when the source does not provide them.
+`provenance`. Objectives, misconceptions, and summaries may be empty when
+the source does not provide them.
 
-Checks are lesson content. They are not exam questions and do not create a
-learner attempt or score in the Content API.
+Imports are v2-only. Inline `example` and `question` content blocks and a
+non-empty `checks` array are rejected: they carry answers inside the lesson
+document, which is exactly what the reference contract removes. Every
+question a lesson assesses must be a `lesson_questions` record placed by a
+`question_ref` block, and every lesson must place at least one. The `checks`
+array and `example`/`question` block types remain on the wire for reading
+legacy rows, but no new import can produce them.
+
+`worked_example` placements have one more rule: the target question must
+carry a `worked_solution`, because the placement promises teaching the
+record has to show. Import rejects a `worked_example` ref to a question
+without one.
 
 ### Lesson questions and passages
 
@@ -377,6 +387,12 @@ Import validates every reference: a `question_ref` or `passage_ref` id, and a
 question's `passage_id`, must name a record in the same bundle or an
 already-stored lesson record. An unresolved id rejects the import; it is
 never dropped or inlined.
+
+Record ids are global, not lesson-scoped: any lesson may place any stored
+record, and re-importing a record id redefines it for every lesson that
+places it. Treat ids as publish-once identifiers — prefix them per authoring
+unit — and never reuse an id for different content. Records no lesson places
+take up no serve cost but persist until `reset-lessons` clears the catalog.
 
 ## 5. Questions
 

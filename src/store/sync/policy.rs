@@ -167,6 +167,7 @@ pub fn classify_app(error: &AppError) -> ErrorClass {
         AppError::DbContended | AppError::DbSaturated => ErrorClass::Contention,
         AppError::DbUnavailable(_) => ErrorClass::Configuration,
         AppError::SchemaMismatch => ErrorClass::Schema,
+        AppError::DbCorrupt(_) => ErrorClass::LocalStorage,
         AppError::RequestTimeout => ErrorClass::Timeout,
         AppError::Unauthorized | AppError::Forbidden => ErrorClass::Auth,
         AppError::Upstream(message) | AppError::Internal(message) => classify_message(message),

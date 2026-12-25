@@ -774,24 +774,27 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
         }
     }
     // A question's objective_id must name an objective of every lesson
-    // that places it. Stored questions need one lookup for their
-    // objective_id; bundle questions are already in hand.
+    // that places it, and a `worked_example` placement must target a
+    // question that carries a worked_solution — otherwise the placement
+    // promises teaching the record cannot show. Stored questions need one
+    // lookup; bundle questions are already in hand.
     let stored_question_ids: Vec<String> = referenced_question_ids
         .iter()
         .filter(|id| !bundle_question_ids.contains_key(id.as_str()))
         .cloned()
         .collect();
-    let mut stored_objectives: HashMap<String, Option<String>> = HashMap::new();
+    let mut stored_question_meta: HashMap<String, (Option<String>, bool)> = HashMap::new();
     if !stored_question_ids.is_empty() {
         let placeholders = vec!["?"; stored_question_ids.len()].join(",");
-        let sql =
-            format!("SELECT id, objective_id FROM lesson_questions WHERE id IN ({placeholders})");
+        let sql = format!(
+            "SELECT id, objective_id, worked_solution IS NOT NULL FROM lesson_questions WHERE id IN ({placeholders})"
+        );
         let params: Vec<turso::Value> = stored_question_ids
             .iter()
             .cloned()
             .map(turso::Value::Text)
             .collect();
-        stored_objectives = with_conn(s, |conn| {
+        stored_question_meta = with_conn(s, |conn| {
             let sql = sql.clone();
             let params = params.clone();
             async move {
@@ -801,7 +804,8 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
                     let id: String = row.get(0).map_err(upstream)?;
                     let objective_id =
                         opt_string(row.get_value(1).map_err(upstream)?, "objective_id")?;
-                    out.insert(id, objective_id);
+                    let has_worked_solution: i64 = row.get(2).map_err(upstream)?;
+                    out.insert(id, (objective_id, has_worked_solution != 0));
                 }
                 Ok(out)
             }
@@ -810,14 +814,19 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
     }
     for lesson in &bundle.lessons {
         for block in &lesson.content {
-            let ContentBlock::QuestionRef { question_id, .. } = block else {
+            let ContentBlock::QuestionRef {
+                question_id,
+                presentation,
+                ..
+            } = block
+            else {
                 continue;
             };
-            let objective_id = bundle_question_ids
+            let (objective_id, has_worked_solution) = bundle_question_ids
                 .get(question_id.as_str())
-                .and_then(|q| q.objective_id.as_deref())
-                .map(str::to_string)
-                .or_else(|| stored_objectives.get(question_id).cloned().flatten());
+                .map(|q| (q.objective_id.clone(), q.worked_solution.is_some()))
+                .or_else(|| stored_question_meta.get(question_id).cloned())
+                .unwrap_or((None, false));
             if let Some(objective_id) = objective_id {
                 if !lesson.objectives.iter().any(|o| o.id == objective_id) {
                     return Err(AppError::BadRequest(format!(
@@ -825,6 +834,12 @@ pub async fn import_bundle(s: &DbState, bundle: &LessonBundle) -> Result<u64, Ap
                         lesson.id, question_id, objective_id
                     )));
                 }
+            }
+            if presentation.as_deref() == Some("worked_example") && !has_worked_solution {
+                return Err(AppError::BadRequest(format!(
+                    "lesson {} places question {} as worked_example but the question has no worked_solution",
+                    lesson.id, question_id
+                )));
             }
         }
     }
@@ -1993,7 +2008,10 @@ mod tests {
                 hint: None,
                 objective_id: None,
                 passage_id: Some("lp-1".to_string()),
-                worked_solution: None,
+                worked_solution: Some(crate::core::models::WorkedSolution {
+                    steps: Vec::new(),
+                    answer: text("Alpha"),
+                }),
                 provenance: Default::default(),
             }],
             passages: vec![LessonPassage {
@@ -2202,6 +2220,22 @@ mod tests {
         {
             AppError::BadRequest(message) => {
                 assert!(message.contains("question_ref placement"), "{message}")
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn import_bundle_rejects_worked_example_without_solution() {
+        let s = seeded_state().await;
+        let mut bundle = bundle_with_refs();
+        bundle.questions[0].worked_solution = None;
+        match import_bundle(&s, &bundle)
+            .await
+            .expect_err("worked_example needs a worked_solution")
+        {
+            AppError::BadRequest(message) => {
+                assert!(message.contains("no worked_solution"), "{message}")
             }
             other => panic!("expected BadRequest, got {other:?}"),
         }

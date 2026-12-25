@@ -6428,8 +6428,7 @@
         "type": "object",
         "description": "Plain text plus offset marks. `text` stays searchable as characters;\nstructure rides in `inline` as Unicode-scalar offsets, never bytes.",
         "required": [
-          "text",
-          "inline"
+          "text"
         ],
         "properties": {
           "inline": {

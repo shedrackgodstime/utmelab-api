@@ -3,6 +3,7 @@
 //! still serialize database synchronization, but request latency no longer
 //! includes the Turso push.
 
+use super::flag_replica_corrupt;
 use super::{
     gate,
     sync::{admit_write, unix_now, Engine, ErrorClass, SyncEvent, WriteDecision, WriteRejection},
@@ -13,6 +14,7 @@ use crate::{error::AppError, state::DbState};
 fn push_error(error: super::sync::SyncError) -> AppError {
     match error.class {
         ErrorClass::Contention => AppError::DbContended,
+        ErrorClass::LocalStorage => AppError::DbCorrupt(error.message),
         _ => AppError::Upstream(error.message),
     }
 }
@@ -128,6 +130,9 @@ pub async fn execute_write(
     let result = execute_and_verify(&conn, sql, params).await;
     s.conns.put(conn, generation).await;
     record_local_write(s, local_started);
+    if let Err(e) = &result {
+        flag_replica_corrupt(s, e);
+    }
     let n = result?;
     if n > 0 {
         s.sync.mark_write_committed(n, estimated);
@@ -157,7 +162,9 @@ pub async fn execute_write_batch(
     if let Err(e) = conn.execute("BEGIN TRANSACTION", ()).await {
         s.conns.put(conn, generation).await;
         record_local_write(s, local_started);
-        return Err(upstream(e));
+        let e = upstream(e);
+        flag_replica_corrupt(s, &e);
+        return Err(e);
     }
 
     let mut total_rows = 0u64;
@@ -178,6 +185,7 @@ pub async fn execute_write_batch(
         let _ = conn.execute("ROLLBACK", ()).await;
         s.conns.put(conn, generation).await;
         record_local_write(s, local_started);
+        flag_replica_corrupt(s, &e);
         return Err(e);
     }
 
@@ -185,7 +193,9 @@ pub async fn execute_write_batch(
         let _ = conn.execute("ROLLBACK", ()).await;
         s.conns.put(conn, generation).await;
         record_local_write(s, local_started);
-        return Err(upstream(e));
+        let e = upstream(e);
+        flag_replica_corrupt(s, &e);
+        return Err(e);
     }
 
     s.conns.put(conn, generation).await;
@@ -213,6 +223,9 @@ pub async fn execute_ddl(s: &DbState, sql: &str) -> Result<(), AppError> {
     let result = conn.execute(sql, ()).await.map_err(upstream);
     s.conns.put(conn, generation).await;
     record_local_write(s, local_started);
+    if let Err(e) = &result {
+        flag_replica_corrupt(s, e);
+    }
     result?;
     s.sync.mark_write_committed(1, estimated);
     queue_push(s);
@@ -234,6 +247,9 @@ pub async fn execute_ddl_local(s: &DbState, sql: &str) -> Result<(), AppError> {
     let estimated = estimated_bytes(sql, &[] as &[turso::Value]);
     let result = conn.execute(sql, ()).await.map_err(upstream);
     s.conns.put(conn, generation).await;
+    if let Err(e) = &result {
+        flag_replica_corrupt(s, e);
+    }
     result?;
     s.sync.mark_write_committed(1, estimated);
     s.sync.apply(SyncEvent::PushStarted { at: unix_now() });
@@ -262,6 +278,9 @@ pub async fn execute_write_local(
     let estimated = estimated_bytes(sql, &params);
     let result = execute_and_verify(&conn, sql, params).await;
     s.conns.put(conn, generation).await;
+    if let Err(e) = &result {
+        flag_replica_corrupt(s, e);
+    }
     let n = result?;
     if n > 0 {
         s.sync.mark_write_committed(n, estimated);

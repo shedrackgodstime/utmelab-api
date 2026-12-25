@@ -13,6 +13,7 @@
 )]
 pub struct RichText {
     pub text: String,
+    #[serde(default)]
     pub inline: Vec<Inline>,
 }
 
